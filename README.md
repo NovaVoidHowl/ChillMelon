@@ -1,0 +1,94 @@
+# ChillMelon
+
+> [!WARNING]
+> **Planning only — ChillMelon is not ready to use.**\
+> This project is still in the planning stage.\
+> It has no runnable application, builds or releases yet.
+
+ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
+to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
+Proton.
+
+[![Project status: planning](https://img.shields.io/badge/status-planning-orange)](https://github.com/NovaVoidHowl/ChillMelon)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Issues](https://img.shields.io/github/issues/NovaVoidHowl/ChillMelon)](https://github.com/NovaVoidHowl/ChillMelon/issues)
+
+## Table of Contents
+
+- [About the Project](#about-the-project)
+- [Planned Features](#planned-features)
+- [Project Status](#project-status)
+- [Architecture and Distribution](#architecture-and-distribution)
+- [Contributing](#contributing)
+- [License](#license)
+- [Contact and Links](#contact-and-links)
+- [Acknowledgements](#acknowledgements)
+
+## About the Project
+
+CVRMelonAssistant provides ChilloutVR mod-management features through a Windows desktop application. ChillMelon aims
+to bring those user outcomes to a native Rust application for Linux and Windows. The goal is feature parity, not a
+line-for-line port or identical interface.
+
+The project is intended to manage game files carefully. Planned file-changing operations use reviewable plans, explicit
+approval, backups and recovery rather than silently changing a user's installation.
+
+> [!NOTE]
+> ChillMelon is an independent community project.\
+> This application is not created by or affiliated with ChilloutVR or the ChilloutVR team in any way
+
+## Planned Features
+
+The current plan includes:
+
+- Discovering and selecting ChilloutVR installations in Steam libraries.
+- Browsing and searching the mod catalogue.
+- Identifying installed mods, including unknown or ambiguous files, without executing mod DLLs.
+- Planning and reviewing mod and MelonLoader installation, update and removal.
+- Backing up changed files and recovering from failed or interrupted operations.
+- Supporting Proton setup on Linux while keeping the game and its mods' platform requirements clear.
+- Providing a desktop GUI, a CLI for automation and a separately started local service API, all using shared core
+  behaviour and safety rules.
+
+These are goals, not implemented or released features.
+
+## Project Status
+
+**Planning stage.**\
+The repository currently contains project guidance and architecture decision records structure; it does not
+yet contain an application workspace or runnable code. There are no builds, packages or releases to download.
+
+Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
+the current direction and remaining open questions; they are not user or installation instructions.
+
+## Architecture and Distribution
+
+The planned application uses Rust and [Iced](https://iced.rs/) for its desktop interface. A shared core is intended to
+serve separate GUI and CLI executables and a headless local service.
+
+Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
+Windows. These formats and platforms are not available yet and will require validation before release.
+
+## Contributing
+
+Contributions and planning discussions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and
+[PROJECTRULES.md](PROJECTRULES.md) before contributing. Since implementation has not started, contributions currently
+focus on project planning and documentation.
+
+To report a problem or suggest an idea, [open an issue](https://github.com/NovaVoidHowl/ChillMelon/issues). Please do
+not use issues to request support for installing or running ChillMelon yet.
+
+## License
+
+ChillMelon is licensed under the [MIT License](LICENSE).
+
+## Contact and Links
+
+- Repository: [NovaVoidHowl/ChillMelon](https://github.com/NovaVoidHowl/ChillMelon)
+- Issues and feature requests: [GitHub Issues](https://github.com/NovaVoidHowl/ChillMelon/issues)
+- Reference project: [CVRMelonAssistant by Nirv-git](https://github.com/Nirv-git/CVRMelonAssistant)
+
+## Acknowledgements
+
+ChillMelon takes CVRMelonAssistant's user-facing mod-management capabilities as its feature-parity reference. It is
+an independent reimplementation; the original project and its contributors are not responsible for ChillMelon.
