@@ -1,0 +1,10 @@
+---
+MD024: # Each heading in the document must contain unique content.
+  siblings_only: true
+
+MD013: # Line length
+  tables: false
+  line_length: 120
+  code_block_line_length: 400
+
+MD033: false # Inline HTML is not allowed
