@@ -10,10 +10,10 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 /// A validated configuration read from a version 1 YAML file.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
-  installations: Vec<Installation>,
-  selected_installation: Option<Uuid>,
+  pub(crate) installations: Vec<Installation>,
+  pub(crate) selected_installation: Option<Uuid>,
 }
 
 impl Configuration {
@@ -27,11 +27,11 @@ impl Configuration {
 }
 
 /// A saved installation. Its path must be revalidated before use.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installation {
-  id: Uuid,
-  name: String,
-  path: PathBuf,
+  pub(crate) id: Uuid,
+  pub(crate) name: String,
+  pub(crate) path: PathBuf,
 }
 
 impl Installation {
@@ -141,35 +141,57 @@ struct RawInstallation {
   path: PathBuf,
 }
 
-/// Read and validate a configuration without creating or changing any files.
+/// Read and validate a configuration under a shared lock.
 ///
-/// This initial read-only API does not yet coordinate with configuration writers.
+/// An existing configuration's parent may receive a `config.lock` file.
+/// A missing configuration and its parent directory are not created.
 pub fn load_configuration(path: impl AsRef<Path>) -> Result<Configuration, ConfigurationError> {
   let path = path.as_ref();
-  let contents = fs::read_to_string(path).map_err(|source| {
-    if source.kind() == io::ErrorKind::NotFound {
-      ConfigurationError::Missing {
-        path: path.to_path_buf(),
-      }
-    } else {
-      ConfigurationError::Io {
-        path: path.to_path_buf(),
-        source,
-      }
+  fs::metadata(path).map_err(|source| read_error(path, source))?;
+  let directory = path
+    .parent()
+    .filter(|parent| !parent.as_os_str().is_empty())
+    .unwrap_or(Path::new("."));
+  let lock_path = directory.join("config.lock");
+  let _lock = crate::configuration_store::acquire_lock(directory, false).map_err(|source| {
+    ConfigurationError::Io {
+      path: lock_path,
+      source,
     }
   })?;
+  let contents = fs::read_to_string(path).map_err(|source| read_error(path, source))?;
+  parse_configuration(path, &contents)
+}
+
+pub(crate) fn read_error(path: &Path, source: io::Error) -> ConfigurationError {
+  if source.kind() == io::ErrorKind::NotFound {
+    ConfigurationError::Missing {
+      path: path.to_path_buf(),
+    }
+  } else {
+    ConfigurationError::Io {
+      path: path.to_path_buf(),
+      source,
+    }
+  }
+}
+
+pub(crate) fn parse_configuration(
+  path: &Path,
+  contents: &str,
+) -> Result<Configuration, ConfigurationError> {
   let yaml_error = |source| ConfigurationError::Yaml {
     path: path.to_path_buf(),
     source: Box::new(source),
   };
-  let version: Version = serde_saphyr::from_str(&contents).map_err(yaml_error)?;
+  let version: Version = serde_saphyr::from_str(contents).map_err(yaml_error)?;
   if version.version != 1 {
     return Err(ConfigurationError::UnsupportedVersion {
       path: path.to_path_buf(),
       version: version.version,
     });
   }
-  let raw: RawConfiguration = serde_saphyr::from_str(&contents).map_err(yaml_error)?;
+  let raw: RawConfiguration = serde_saphyr::from_str(contents).map_err(yaml_error)?;
   debug_assert_eq!(raw.version, 1);
   validate(path, raw)
 }

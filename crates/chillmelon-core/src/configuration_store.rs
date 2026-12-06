@@ -1,0 +1,481 @@
+use std::error::Error;
+use std::fmt;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use icu_casemap::CaseMapper;
+use uuid::Uuid;
+use yaml_edit::{Mapping, YamlFile};
+
+use crate::configuration::{
+  Configuration, ConfigurationError, Installation, parse_configuration, read_error,
+};
+use crate::{GameDirectoryError, validate_game_directory};
+
+const INITIAL_CONFIGURATION: &str = "version: 1\ninstallations: []\nselected_installation: null\n";
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Coordinates the per-user configuration shared by ChillMelon processes.
+#[derive(Debug)]
+pub struct ConfigurationStore {
+  directory: PathBuf,
+}
+
+/// A failure accessing or updating the configuration store.
+#[derive(Debug)]
+pub enum ConfigurationStoreError {
+  Configuration(ConfigurationError),
+  Io {
+    action: &'static str,
+    path: PathBuf,
+    source: io::Error,
+  },
+  InvalidInstallation {
+    path: PathBuf,
+    source: GameDirectoryError,
+  },
+  Conflict {
+    path: PathBuf,
+    detail: String,
+  },
+  Edit {
+    path: PathBuf,
+    detail: String,
+  },
+  Random {
+    detail: String,
+  },
+  HomeUnavailable,
+}
+
+impl fmt::Display for ConfigurationStoreError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Configuration(source) => source.fmt(formatter),
+      Self::Io {
+        action,
+        path,
+        source,
+      } => {
+        write!(formatter, "{action} {}: {source}", path.display())
+      }
+      Self::InvalidInstallation { path, source } => {
+        write!(
+          formatter,
+          "invalid installation {}: {source}",
+          path.display()
+        )
+      }
+      Self::Conflict { path, detail } => {
+        write!(
+          formatter,
+          "configuration conflict at {}: {detail}",
+          path.display()
+        )
+      }
+      Self::Edit { path, detail } => {
+        write!(
+          formatter,
+          "cannot safely edit configuration {}: {detail}",
+          path.display()
+        )
+      }
+      Self::Random { detail } => write!(formatter, "cannot generate installation ID: {detail}"),
+      Self::HomeUnavailable => write!(formatter, "cannot determine the user's home directory"),
+    }
+  }
+}
+
+impl Error for ConfigurationStoreError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      Self::Configuration(source) => Some(source),
+      Self::Io { source, .. } => Some(source),
+      Self::InvalidInstallation { source, .. } => Some(source),
+      _ => None,
+    }
+  }
+}
+
+impl From<ConfigurationError> for ConfigurationStoreError {
+  fn from(source: ConfigurationError) -> Self {
+    Self::Configuration(source)
+  }
+}
+
+impl ConfigurationStore {
+  /// Locate the store for the current user without creating any files.
+  pub fn for_current_user() -> Result<Self, ConfigurationStoreError> {
+    home::home_dir()
+      .map(Self::from_home)
+      .ok_or(ConfigurationStoreError::HomeUnavailable)
+  }
+
+  /// Locate a store under an explicitly supplied home directory.
+  pub fn from_home(home: impl AsRef<Path>) -> Self {
+    Self {
+      directory: home.as_ref().join(".chillmelon"),
+    }
+  }
+
+  /// Explicitly initialise an empty configuration, without replacing an existing file.
+  pub fn setup(&self) -> Result<(), ConfigurationStoreError> {
+    create_directory(&self.directory)?;
+    hide_directory(&self.directory)?;
+    let _lock = self.lock(true)?;
+    let path = self.config_path();
+    let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)
+      .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
+    temporary
+      .write_all(INITIAL_CONFIGURATION.as_bytes())
+      .and_then(|()| temporary.as_file().sync_all())
+      .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
+    temporary
+      .persist_noclobber(&path)
+      .map_err(|error| io_error("cannot create configuration", &path, error.error))?;
+    Ok(())
+  }
+
+  /// Load configuration while holding a shared inter-process lock.
+  pub fn load(&self) -> Result<Configuration, ConfigurationStoreError> {
+    self.require_configuration()?;
+    let _lock = self.lock(false)?;
+    let (_, configuration) = self.read()?;
+    Ok(configuration)
+  }
+
+  /// Add a user-chosen, validated game directory and return its new stable ID.
+  pub fn add_installation(
+    &self,
+    name: &str,
+    game_path: impl AsRef<Path>,
+  ) -> Result<Uuid, ConfigurationStoreError> {
+    let game_path = game_path.as_ref();
+    self.require_configuration()?;
+    let _lock = self.lock(true)?;
+    let (original, mut expected) = self.read()?;
+    let name = self.valid_name(&expected, name, None)?;
+    validate_game_directory(game_path).map_err(|source| {
+      ConfigurationStoreError::InvalidInstallation {
+        path: game_path.to_path_buf(),
+        source,
+      }
+    })?;
+    let canonical = fs::canonicalize(game_path)
+      .map_err(|source| io_error("cannot resolve installation", game_path, source))?;
+    for existing in &expected.installations {
+      let existing_path = fs::canonicalize(existing.path())
+        .map_err(|source| io_error("cannot resolve saved installation", existing.path(), source))?;
+      if existing_path == canonical {
+        return Err(self.conflict("installation path is already registered"));
+      }
+    }
+    let path_text = canonical
+      .to_str()
+      .ok_or_else(|| self.conflict("installation path is not valid Unicode"))?;
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|source| ConfigurationStoreError::Random {
+      detail: source.to_string(),
+    })?;
+    let id = uuid::Builder::from_random_bytes(random).into_uuid();
+    if expected.installations.iter().any(|item| item.id() == id) {
+      return Err(self.conflict("generated installation ID already exists; retry the operation"));
+    }
+    expected.installations.push(Installation {
+      id,
+      name: name.to_owned(),
+      path: canonical.clone(),
+    });
+    self.edit(&original, &expected, |root| {
+      let sequence = root.get_sequence("installations").ok_or_else(|| {
+        self.edit_error("installation list cannot be edited without losing content")
+      })?;
+      let entry = Mapping::new_flow();
+      entry.set("id", id.to_string().as_str());
+      entry.set("name", name);
+      entry.set("path", path_text);
+      sequence.push(entry);
+      Ok(())
+    })?;
+    Ok(id)
+  }
+
+  /// Change an installation's display name without changing its ID or path.
+  pub fn rename_installation(&self, id: Uuid, name: &str) -> Result<(), ConfigurationStoreError> {
+    self.require_configuration()?;
+    let _lock = self.lock(true)?;
+    let (original, mut expected) = self.read()?;
+    let name = self.valid_name(&expected, name, Some(id))?;
+    let index = expected
+      .installations
+      .iter()
+      .position(|item| item.id() == id)
+      .ok_or_else(|| self.conflict(&format!("unknown installation ID: {id}")))?;
+    expected.installations[index].name = name.to_owned();
+    self.edit(&original, &expected, |root| {
+      let node = root
+        .get_sequence("installations")
+        .and_then(|sequence| sequence.get(index))
+        .ok_or_else(|| self.edit_error("installation cannot be edited without losing content"))?;
+      let mapping = node
+        .as_mapping()
+        .ok_or_else(|| self.edit_error("installation cannot be edited without losing content"))?;
+      mapping.set("name", name);
+      Ok(())
+    })
+  }
+
+  /// Select a registered installation for the GUI without changing CLI target requirements.
+  pub fn select_installation(&self, id: Uuid) -> Result<(), ConfigurationStoreError> {
+    self.require_configuration()?;
+    let _lock = self.lock(true)?;
+    let (original, mut expected) = self.read()?;
+    let installation = expected
+      .installations
+      .iter()
+      .find(|item| item.id() == id)
+      .ok_or_else(|| self.conflict(&format!("unknown installation ID: {id}")))?;
+    validate_game_directory(installation.path()).map_err(|source| {
+      ConfigurationStoreError::InvalidInstallation {
+        path: installation.path().to_path_buf(),
+        source,
+      }
+    })?;
+    expected.selected_installation = Some(id);
+    self.edit(&original, &expected, |root| {
+      root.set("selected_installation", id.to_string().as_str());
+      Ok(())
+    })
+  }
+
+  fn config_path(&self) -> PathBuf {
+    self.directory.join("config.yaml")
+  }
+
+  fn require_configuration(&self) -> Result<(), ConfigurationStoreError> {
+    let path = self.config_path();
+    fs::metadata(&path).map_err(|source| read_error(&path, source))?;
+    Ok(())
+  }
+
+  fn lock(&self, exclusive: bool) -> Result<File, ConfigurationStoreError> {
+    let path = self.directory.join("config.lock");
+    acquire_lock(&self.directory, exclusive)
+      .map_err(|source| io_error("cannot acquire configuration lock", &path, source))
+  }
+
+  fn read(&self) -> Result<(String, Configuration), ConfigurationStoreError> {
+    let path = self.config_path();
+    let contents = fs::read_to_string(&path).map_err(|source| read_error(&path, source))?;
+    let config = parse_configuration(&path, &contents)?;
+    Ok((contents, config))
+  }
+
+  fn edit(
+    &self,
+    original: &str,
+    expected: &Configuration,
+    change: impl FnOnce(&Mapping) -> Result<(), ConfigurationStoreError>,
+  ) -> Result<(), ConfigurationStoreError> {
+    let path = self.config_path();
+    let metadata = fs::symlink_metadata(&path)
+      .map_err(|source| io_error("cannot inspect configuration", &path, source))?;
+    if metadata.file_type().is_symlink() {
+      return Err(self.conflict("saving through a symbolic link is not supported"));
+    }
+    let yaml = YamlFile::from_str(original)
+      .map_err(|source| self.edit_error(&format!("lossless parser: {source}")))?;
+    if yaml.to_string() != original {
+      return Err(self.edit_error("the YAML cannot be preserved by the lossless parser"));
+    }
+    let comments: Vec<String> = yaml.comments().map(|comment| comment.to_string()).collect();
+    let root = yaml
+      .documents()
+      .next()
+      .and_then(|document| document.as_mapping())
+      .ok_or_else(|| self.edit_error("expected a YAML mapping"))?;
+    change(&root)?;
+    let edited = yaml.to_string();
+    let parsed = parse_configuration(&path, &edited)?;
+    if &parsed != expected {
+      return Err(self.edit_error("the edit would change unexpected configuration values"));
+    }
+    let edited_yaml = YamlFile::from_str(&edited)
+      .map_err(|source| self.edit_error(&format!("cannot verify edited YAML: {source}")))?;
+    let edited_comments: Vec<String> = edited_yaml
+      .comments()
+      .map(|comment| comment.to_string())
+      .collect();
+    if comments != edited_comments {
+      return Err(self.edit_error("the edit would change or remove comments"));
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)
+      .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
+    temporary
+      .write_all(edited.as_bytes())
+      .and_then(|()| temporary.as_file().sync_all())
+      .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
+    let current = fs::read_to_string(&path)
+      .map_err(|source| io_error("cannot recheck configuration", &path, source))?;
+    if current != original {
+      return Err(self.conflict("file changed while saving; retry after reviewing it"));
+    }
+    temporary
+      .persist(&path)
+      .map_err(|error| io_error("cannot replace configuration", &path, error.error))?;
+    Ok(())
+  }
+
+  fn conflict(&self, detail: &str) -> ConfigurationStoreError {
+    ConfigurationStoreError::Conflict {
+      path: self.config_path(),
+      detail: detail.to_owned(),
+    }
+  }
+
+  fn edit_error(&self, detail: &str) -> ConfigurationStoreError {
+    ConfigurationStoreError::Edit {
+      path: self.config_path(),
+      detail: detail.to_owned(),
+    }
+  }
+
+  fn valid_name<'a>(
+    &self,
+    configuration: &Configuration,
+    name: &'a str,
+    except: Option<Uuid>,
+  ) -> Result<&'a str, ConfigurationStoreError> {
+    let name = name.trim();
+    if name.is_empty() {
+      return Err(self.conflict("installation name must not be empty"));
+    }
+    let mapper = CaseMapper::new();
+    if configuration.installations.iter().any(|item| {
+      Some(item.id()) != except && mapper.fold_string(item.name()) == mapper.fold_string(name)
+    }) {
+      return Err(self.conflict(&format!("duplicate installation name: {name}")));
+    }
+    Ok(name)
+  }
+}
+
+pub(crate) fn acquire_lock(directory: &Path, exclusive: bool) -> io::Result<File> {
+  let file = OpenOptions::new()
+    .read(true)
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(directory.join("config.lock"))?;
+  let start = Instant::now();
+  loop {
+    let result = if exclusive {
+      file.try_lock()
+    } else {
+      file.try_lock_shared()
+    };
+    match result {
+      Ok(()) => return Ok(file),
+      Err(TryLockError::Error(source)) => return Err(source),
+      Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_TIMEOUT => {
+        thread::sleep(Duration::from_millis(20));
+      }
+      Err(TryLockError::WouldBlock) => {
+        return Err(io::Error::new(
+          io::ErrorKind::TimedOut,
+          "timed out waiting for the configuration lock",
+        ));
+      }
+    }
+  }
+}
+
+fn io_error(action: &'static str, path: &Path, source: io::Error) -> ConfigurationStoreError {
+  ConfigurationStoreError::Io {
+    action,
+    path: path.to_path_buf(),
+    source,
+  }
+}
+
+fn create_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
+  let builder = fs::DirBuilder::new();
+  #[cfg(unix)]
+  let builder = {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = builder;
+    builder.mode(0o700);
+    builder
+  };
+  match builder.create(path) {
+    Ok(()) => Ok(()),
+    Err(source) if source.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+    Err(source) => Err(io_error(
+      "cannot create application directory",
+      path,
+      source,
+    )),
+  }
+}
+
+#[cfg(not(windows))]
+fn hide_directory(_path: &Path) -> Result<(), ConfigurationStoreError> {
+  Ok(())
+}
+
+#[cfg(windows)]
+fn hide_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
+  use std::os::windows::ffi::OsStrExt;
+  use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
+  };
+  let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+  // The buffer is NUL-terminated and remains alive for both Windows API calls.
+  let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+  if attributes == INVALID_FILE_ATTRIBUTES {
+    return Err(io_error(
+      "cannot inspect application directory attributes",
+      path,
+      io::Error::last_os_error(),
+    ));
+  }
+  if attributes & FILE_ATTRIBUTE_HIDDEN == 0
+    // The existing flags are retained while adding the hidden attribute.
+    && unsafe { SetFileAttributesW(wide.as_ptr(), attributes | FILE_ATTRIBUTE_HIDDEN) } == 0
+  {
+    return Err(io_error(
+      "cannot hide application directory",
+      path,
+      io::Error::last_os_error(),
+    ));
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn refuses_to_overwrite_an_external_edit_during_an_update() {
+    let home = tempfile::tempdir().unwrap();
+    let store = ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let _lock = store.lock(true).unwrap();
+    let (original, expected) = store.read().unwrap();
+    let changed = "# external edit\nversion: 1\ninstallations: []\nselected_installation: null\n";
+    let result = store.edit(&original, &expected, |_root| {
+      fs::write(store.config_path(), changed).unwrap();
+      Ok(())
+    });
+    assert!(matches!(
+      result,
+      Err(ConfigurationStoreError::Conflict { .. })
+    ));
+    assert_eq!(fs::read_to_string(store.config_path()).unwrap(), changed);
+  }
+}

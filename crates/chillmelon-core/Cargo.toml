@@ -4,12 +4,16 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[dev-dependencies]
-tempfile = "3"
-
 [dependencies]
+getrandom = "0.4"
+home = "0.5"
 icu_casemap = "2.4"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 steamlocate = "2.1.1"
+tempfile = "3"
 uuid = "1"
+yaml-edit = { version = "0.3.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

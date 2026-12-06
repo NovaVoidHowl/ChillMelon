@@ -1,0 +1,312 @@
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use chillmelon_core::{ConfigurationError, ConfigurationStore, ConfigurationStoreError};
+use tempfile::tempdir;
+use uuid::Uuid;
+
+fn game(path: &Path) {
+  fs::create_dir_all(path.join("ChilloutVR_Data")).unwrap();
+  fs::write(path.join("ChilloutVR.exe"), "fixture").unwrap();
+}
+
+#[test]
+fn setup_is_explicit_and_never_overwrites_existing_configuration() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  assert!(matches!(
+    store.load(),
+    Err(ConfigurationStoreError::Configuration(
+      ConfigurationError::Missing { .. }
+    ))
+  ));
+  assert!(matches!(
+    store.add_installation("Example", home.path()),
+    Err(ConfigurationStoreError::Configuration(
+      ConfigurationError::Missing { .. }
+    ))
+  ));
+  assert!(matches!(
+    store.select_installation(Uuid::nil()),
+    Err(ConfigurationStoreError::Configuration(
+      ConfigurationError::Missing { .. }
+    ))
+  ));
+  assert!(!home.path().join(".chillmelon").exists());
+  store.setup().unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let config = store.load().unwrap();
+  assert!(config.installations().is_empty());
+  assert!(config.selected_installation().is_none());
+  let before = fs::read(&path).unwrap();
+  assert!(store.setup().is_err());
+  assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn setup_marks_the_directory_hidden() {
+  use std::os::windows::fs::MetadataExt;
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  assert_ne!(
+    fs::metadata(home.path().join(".chillmelon"))
+      .unwrap()
+      .file_attributes()
+      & 2,
+    0
+  );
+}
+
+#[test]
+fn adding_and_selecting_installations_validates_and_preserves_comments() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  fs::write(&path, "# top comment\nversion: 1  # version comment\ninstallations: [] # games\nselected_installation: null # choice\n# trailing comment\n").unwrap();
+  let first = home.path().join("game # 'one'");
+  let second = home.path().join("game two");
+  game(&first);
+  game(&second);
+  let id = store.add_installation("  Straße  ", &first).unwrap();
+  let second_id = store.add_installation("Second", &second).unwrap();
+  assert_ne!(id, second_id);
+  store.rename_installation(second_id, "  Another  ").unwrap();
+  store.select_installation(id).unwrap();
+  let config = store.load().unwrap();
+  assert_eq!(config.installations().len(), 2);
+  assert_eq!(config.installations()[0].id(), id);
+  assert_eq!(config.installations()[0].name(), "Straße");
+  assert_eq!(config.installations()[1].name(), "Another");
+  assert_eq!(
+    config.installations()[0].path(),
+    fs::canonicalize(first).unwrap()
+  );
+  assert_eq!(config.selected_installation(), Some(id));
+  let output = fs::read_to_string(path).unwrap();
+  for comment in [
+    "# top comment",
+    "# version comment",
+    "# games",
+    "# choice",
+    "# trailing comment",
+  ] {
+    assert!(output.contains(comment), "lost {comment}: {output}");
+  }
+}
+
+#[test]
+fn rejects_conflicting_or_invalid_additions_without_modifying_configuration() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let first = home.path().join("game");
+  let second = home.path().join("other");
+  game(&first);
+  game(&second);
+  store.add_installation("Straße", &first).unwrap();
+  let before = fs::read(&path).unwrap();
+  for (name, game_path) in [
+    ("STRASSE", second.as_path()),
+    ("other", first.as_path()),
+    ("   ", second.as_path()),
+    ("invalid", home.path()),
+  ] {
+    assert!(store.add_installation(name, game_path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+  }
+  assert!(store.select_installation(Uuid::nil()).is_err());
+  assert!(store.rename_installation(Uuid::nil(), "Missing").is_err());
+  assert!(
+    store
+      .rename_installation(store.load().unwrap().installations()[0].id(), " ")
+      .is_err()
+  );
+  assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn renaming_keeps_identity_and_rejects_names_used_by_another_installation() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let first = home.path().join("first");
+  let second = home.path().join("second");
+  game(&first);
+  game(&second);
+  let first_id = store.add_installation("First", &first).unwrap();
+  let second_id = store.add_installation("Straße", &second).unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let before = fs::read(&path).unwrap();
+  assert!(store.rename_installation(first_id, "STRASSE").is_err());
+  assert_eq!(fs::read(path).unwrap(), before);
+  store.rename_installation(first_id, " FIRST ").unwrap();
+  let configuration = store.load().unwrap();
+  assert_eq!(configuration.installations()[0].id(), first_id);
+  assert_eq!(configuration.installations()[0].name(), "FIRST");
+  assert_eq!(configuration.installations()[1].id(), second_id);
+}
+
+#[test]
+fn selecting_revalidates_the_saved_installation() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let game_path = home.path().join("game");
+  game(&game_path);
+  let id = store.add_installation("Game", &game_path).unwrap();
+  fs::remove_file(game_path.join("ChilloutVR.exe")).unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let before = fs::read(&path).unwrap();
+  assert!(store.select_installation(id).is_err());
+  assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn refuses_to_update_unrecognised_or_malformed_configuration() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let game_path = home.path().join("game");
+  game(&game_path);
+  for text in [
+    "version: 1\ninstallations: []\nunknown: true\n",
+    "version: [\n",
+  ] {
+    fs::write(&path, text).unwrap();
+    assert!(store.add_installation("Example", &game_path).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+  }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_to_replace_a_symbolic_link_to_configuration() {
+  use std::os::unix::fs::symlink;
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let target = home.path().join("other.yaml");
+  fs::rename(&path, &target).unwrap();
+  symlink(&target, &path).unwrap();
+  let original = fs::read(&target).unwrap();
+  let game_path = home.path().join("game");
+  game(&game_path);
+  assert!(store.add_installation("Example", game_path).is_err());
+  assert!(fs::symlink_metadata(path).unwrap().file_type().is_symlink());
+  assert_eq!(fs::read(target).unwrap(), original);
+}
+
+#[test]
+fn worker_add_installation() {
+  let Some(home) = std::env::var_os("CHILLMELON_TEST_HOME") else {
+    return;
+  };
+  let name = std::env::var("CHILLMELON_TEST_NAME").unwrap();
+  let home = Path::new(&home);
+  ConfigurationStore::from_home(home)
+    .add_installation(&name, home.join(&name))
+    .unwrap();
+}
+
+#[test]
+fn concurrent_processes_do_not_lose_additions() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let mut children = Vec::new();
+  for index in 0..6 {
+    let name = format!("game-{index}");
+    game(&home.path().join(&name));
+    children.push(
+      Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "worker_add_installation"])
+        .env("CHILLMELON_TEST_HOME", home.path())
+        .env("CHILLMELON_TEST_NAME", name)
+        .spawn()
+        .unwrap(),
+    );
+  }
+
+  for mut child in children {
+    assert!(child.wait().unwrap().success());
+  }
+  let config = store.load().unwrap();
+  assert_eq!(config.installations().len(), 6);
+  for index in 0..6 {
+    assert!(
+      config
+        .installations()
+        .iter()
+        .any(|item| item.name() == format!("game-{index}"))
+    );
+  }
+}
+
+#[test]
+fn worker_hold_configuration_lock() {
+  let Some(home) = std::env::var_os("CHILLMELON_TEST_HOLD_HOME") else {
+    return;
+  };
+  let lock = OpenOptions::new()
+    .read(true)
+    .write(true)
+    .open(Path::new(&home).join(".chillmelon/config.lock"))
+    .unwrap();
+  lock.lock().unwrap();
+  println!("lock-held");
+  std::io::stdout().flush().unwrap();
+  std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn waiting_writer_can_continue_after_lock_holder_is_terminated() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  game(&home.path().join("game"));
+  let mut holder = Command::new(std::env::current_exe().unwrap())
+    .args(["--exact", "worker_hold_configuration_lock", "--nocapture"])
+    .env("CHILLMELON_TEST_HOLD_HOME", home.path())
+    .stdout(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let mut output = BufReader::new(holder.stdout.take().unwrap());
+  let mut line = String::new();
+  loop {
+    line.clear();
+    assert_ne!(
+      output.read_line(&mut line).unwrap(),
+      0,
+      "lock holder exited early"
+    );
+    if line.contains("lock-held") {
+      break;
+    }
+  }
+  let mut writer = Command::new(std::env::current_exe().unwrap())
+    .args(["--exact", "worker_add_installation"])
+    .env("CHILLMELON_TEST_HOME", home.path())
+    .env("CHILLMELON_TEST_NAME", "game")
+    .spawn()
+    .unwrap();
+  std::thread::sleep(Duration::from_millis(300));
+  let writer_status = writer.try_wait().unwrap();
+  holder.kill().unwrap();
+  holder.wait().unwrap();
+  let status = match writer_status {
+    Some(status) => status,
+    None => writer.wait().unwrap(),
+  };
+  assert!(writer_status.is_none(), "writer did not wait for the lock");
+  assert!(status.success());
+  assert_eq!(store.load().unwrap().installations().len(), 1);
+}
