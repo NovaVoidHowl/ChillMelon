@@ -8,6 +8,8 @@ mod configuration;
 mod configuration_store;
 mod operation_store;
 mod steam;
+#[cfg(windows)]
+mod windows_storage_path;
 
 pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
 pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
