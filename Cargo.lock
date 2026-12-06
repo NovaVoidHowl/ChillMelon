@@ -76,6 +76,7 @@ dependencies = [
  "home",
  "icu_casemap",
  "rusqlite",
+ "rustix",
  "serde",
  "serde-saphyr",
  "steamlocate",

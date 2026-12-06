@@ -84,9 +84,15 @@ database, but does not yet store operations, manage recovery, or implement archi
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.
 
+On Linux, database initialisation refuses an application directory that is a symbolic link, is not owned by the
+effective user, or does not have `0700` permissions. It does not change an existing directory's permissions.
+This preliminary check does not protect against directory replacement races or establish security for SQLite
+sidecars. Windows access controls have not yet been implemented. Sensitive operation and recovery records remain
+disabled until their protection is established and tested on both platforms.
+
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
-bundled SQLite provides the database engine.
+bundled SQLite provides the database engine. Rustix supplies a safe Linux effective-user-ID query.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
