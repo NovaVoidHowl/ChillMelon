@@ -9,6 +9,11 @@ untouched when its preflight rejects the directory. It holds uncommitted SQLite 
 and WAL modes and inspects the database, journal, WAL and shared-memory file ACLs. It then adds an Everyone read rule
 to a sidecar to check that the verifier rejects it.
 
+The experiment requires the protected directory to be owned by the current user. For SQLite files it records the
+owner and tests a provisional policy allowing either the current user or the built-in Administrators group, because
+an elevated process can create files with Administrators as their owner. It rejects other owners. This is a test
+assumption, not an accepted production policy; ownership and actual access still need further investigation.
+
 Run in this directory with PowerShell 7 and Rust:
 
 ```powershell

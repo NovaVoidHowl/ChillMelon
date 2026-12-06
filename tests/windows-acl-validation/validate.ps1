@@ -15,15 +15,20 @@ $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -b
   [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
 $noPropagation = [System.Security.AccessControl.PropagationFlags]::None
 
+function Assert-Owner($Owner, [bool] $Directory, [string] $Path) {
+  if ($Owner.Value -ne $user.Value -and ($Directory -or $Owner.Value -ne $administrators.Value)) {
+    throw "Unexpected owner for ${Path}: $($Owner.Value)"
+  }
+}
+
 function Assert-RestrictedAcl([string] $Path, [bool] $Directory) {
   $acl = Get-Acl -LiteralPath $Path
-  $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
-  if ($owner.Value -ne $user.Value) {
-    throw "Unexpected owner for ${Path}: $($owner.Value)"
-  }
   if ($Directory -and -not $acl.AreAccessRulesProtected) {
     throw "Directory inherits permissions: $Path"
   }
+  $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+  Assert-Owner $owner $Directory $Path
+  Write-Host "Owner for ${Path}: $($owner.Value)"
   $userRuleFound = $false
   foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
     $sid = $rule.IdentityReference.Value
@@ -149,6 +154,14 @@ function Invoke-InsecureProbe([string] $Directory) {
     $unexpected.Dispose()
   }
 }
+
+Assert-Owner $user $true 'user-owned directory'
+Assert-Owner $user $false 'user-owned file'
+Assert-Owner $administrators $false 'administrator-owned file'
+Assert-Rejected { Assert-Owner $administrators $true 'administrator-owned directory' } `
+  'administrator-owned directory' 'Unexpected owner'
+Assert-Rejected { Assert-Owner $everyone $false 'untrusted-owned file' } `
+  'untrusted-owned file' 'Unexpected owner'
 
 $root = Join-Path ([System.IO.Path]::GetTempPath()) "chillmelon-acl-$([guid]::NewGuid())"
 try {
