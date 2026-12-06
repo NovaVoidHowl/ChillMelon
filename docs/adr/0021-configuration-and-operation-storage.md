@@ -69,6 +69,8 @@ all crash points, real configuration handling or production recovery. They do no
 
 ## Consequences
 
+- [ADR 0022](0022-operation-storage-and-recovery-coordination.md) defines missing-database handling, operation liveness
+  and coordination requirements for cross-store changes.
 - Specify and test cross-store ordering, reconciliation and crash recovery before implementing operations that change
   both stores. Neither atomic YAML replacement nor SQLite transactions provide an atomic transaction across both.
 - Protect YAML updates from conflicting cooperating processes and report failures. External editors do not necessarily

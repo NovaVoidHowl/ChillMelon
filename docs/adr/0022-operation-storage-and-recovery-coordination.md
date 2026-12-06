@@ -1,0 +1,88 @@
+# 0022: Operation storage and recovery coordination
+
+- Status: Accepted
+- Date: 2026-12-06
+
+## Context
+
+[ADR 0021](0021-configuration-and-operation-storage.md) selects SQLite for operation and recovery records and YAML
+for configuration. [ADR 0009](0009-backup-and-recovery.md) requires durable recovery data before game files change.
+[ADR 0015](0015-local-service-api-contract.md) requires shared, single-use plans and retained operation results.
+Neither a SQLite transaction nor a YAML file replacement can atomically commit changes to both stores and game files.
+
+## Decision
+
+### Database lifecycle
+
+Put the SQLite database in the existing per-user `.chillmelon` directory. Missing databases are not silently recreated:
+explicit setup or recovery is required. Before creating an empty replacement, warn that existing operation and
+recovery history may have been lost. Acknowledging that warning does not make an affected installation safe to
+change; unresolved recovery must still block changes under ADR 0009.
+
+Version and identify the database independently from the YAML file. Reject corrupt, unrecognised or newer databases
+without overwriting them. Create new databases without replacing existing files. Define and test each migration before
+applying it; preserve recovery information and report failures. Database initialisation alone does not authorise game
+changes or establish that a previous database was not lost.
+
+Before storing sensitive paths or records, establish and verify appropriate permissions or access controls for the
+database, its directory and SQLite sidecars on each platform. A hidden directory is not sufficient access control.
+Do not silently proceed if the required protection cannot be established.
+
+### Plans, operations and liveness
+
+Store immutable approved-plan contents and their target installation UUID. Revalidate the installation, path, plan
+contents, game state and affected resources before applying the plan. Retain the single-use guarantee after normal
+result cleanup; a missing or expired plan must never become permission to apply it again. Preserve interrupted and
+recovery-required records independently of ordinary result retention.
+
+Atomically record plan consumption and the associated operation in a SQLite transaction. A repeated request returns
+the retained operation or rejects the request after its result is removed, as required by ADR 0015. Store operation
+state, progress, outcomes and rollback details as required by ADR 0016; unknown states fail closed.
+
+Coordinate each file-changing operation with OS-backed locks held for its lifetime, not a process ID or the existence
+of a lock file. Acquire an installation lock before recording an active operation and retain it until its final state
+is durable. A process inspecting an active record must not declare it interrupted while its installation lock is held.
+Once the lock can be acquired, an unfinished record must be inspected as potentially interrupted; never silently
+re-execute it. Recovery is offered to the user as required by ADR 0009.
+
+Allow parallel operations on different installations only when their affected game paths, backup locations and other
+shared resources can be shown not to conflict. If disjointness cannot be established, stop and report the conflict.
+Acquire multiple resource locks in a deterministic order, and do not hold a SQLite write transaction while waiting
+for another lock.
+
+### Crash ordering and cross-store changes
+
+Before the first game-file change, durably record recovery information and preserve the affected prior contents.
+Record progress at the points needed to distinguish completed work from work that may need recovery. A process crash
+at any point must not turn an incomplete operation into success or trigger automatic replay.
+
+For changes spanning YAML and SQLite, take the relevant resource lock and coordinate the YAML lock before the SQLite
+transaction. Persist an intent and sufficient prior state before changing either store, then record completion.
+If interrupted, reconcile the recorded phase and actual state conservatively; surface ambiguity and require user
+review rather than guessing, retargeting an installation ID or discarding recovery data. Define and test the exact
+ordering for each cross-store workflow before enabling it.
+
+External editors need not honour ChillMelon's locks. Users should close ChillMelon before editing YAML manually;
+revalidate before changes and do not claim that a file check can eliminate all external-edit races.
+
+### Archives and restored records
+
+Take a consistent SQLite snapshot when exporting records; do not copy only the main database file while a WAL may
+contain committed data. Imported recovery records are legacy information only, never executable work, as required
+by ADR 0021. Define and validate the archive format and handling of incomplete recovery before implementation.
+
+## Alternatives considered
+
+- Automatically recreate a missing database: convenient, but could silently erase evidence of interrupted work.
+- Use only SQLite status or process IDs for liveness: process IDs can be reused and persisted records outlive processes.
+- Serialise every installation globally: simpler, but prevents safe independent operations.
+- Treat YAML and SQLite writes as one atomic transaction: neither storage mechanism provides that guarantee.
+
+## Consequences
+
+- Implement schema constraints, permissions, lock ordering, retry safety and lifecycle transitions before enabling
+  file-changing operations. A database bootstrap is not an operation or recovery implementation.
+- Test concurrent processes, retry races, lock-holder termination, interrupted stages, overlapping paths, missing
+  and incompatible databases, failed writes and permission failures on Linux and Windows.
+- Verify durability and recovery under real crash and power-loss conditions; passing process-kill tests alone is not
+  sufficient. SQLite WAL and filesystem semantics must be validated for each supported storage environment.
