@@ -41,6 +41,7 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
     $database = Join-Path $directory 'operations.sqlite3'
     $suffixes = if ($Mode -eq 'wal') { @('', '-wal', '-shm') } else { @('', '-journal') }
     $files = @($suffixes | ForEach-Object { "$database$_" })
+    $files += (Join-Path $directory 'operations.lock')
     foreach ($path in $files) {
       if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Expected SQLite file not present: $path"
