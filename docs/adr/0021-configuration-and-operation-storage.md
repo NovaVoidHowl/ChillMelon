@@ -30,6 +30,8 @@ Revalidate a saved path before use as required by [ADR 0003](0003-steam-and-game
 If configuration is absent, indicate that setup is needed and create it only when the user explicitly starts setup.
 Report malformed files, unsupported versions and unrecognised fields with useful details; leave the original file
 untouched so the user can repair it. Users should close ChillMelon before editing configuration manually.
+Preserve hand-written comments and formatting where possible when saving; if an edit cannot be made safely, report
+the problem instead of silently discarding user content.
 
 Coordinate cooperating YAML readers and writers using an OS-backed lock on a stable separate lock file, and replace
 the YAML atomically when saving. The existence of a lock file alone does not establish that an operation is active.
