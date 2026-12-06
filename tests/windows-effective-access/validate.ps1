@@ -15,11 +15,11 @@ function New-AccessRule($Sid, $Rights, $Inheritance) {
 }
 
 function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
-  $home = Join-Path $Root $Mode
-  New-Item -ItemType Directory -Path $home | Out-Null
+  $testHome = Join-Path $Root $Mode
+  New-Item -ItemType Directory -Path $testHome | Out-Null
   $start = [System.Diagnostics.ProcessStartInfo]::new()
   $start.FileName = $probe
-  $start.ArgumentList.Add($home)
+  $start.ArgumentList.Add($testHome)
   $start.ArgumentList.Add($Mode)
   $start.UseShellExecute = $false
   $start.RedirectStandardInput = $true
@@ -37,7 +37,7 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
       }
       throw "SQLite $Mode probe returned an unexpected readiness line"
     }
-    $directory = Join-Path $home '.chillmelon'
+    $directory = Join-Path $testHome '.chillmelon'
     $database = Join-Path $directory 'operations.sqlite3'
     $suffixes = if ($Mode -eq 'wal') { @('', '-wal', '-shm') } else { @('', '-journal') }
     $files = @($suffixes | ForEach-Object { "$database$_" })
