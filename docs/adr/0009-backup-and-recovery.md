@@ -44,6 +44,8 @@ newer user changes. The game must be closed for recovery or restoration.
 
 ## Consequences
 
+- [ADR 0021](0021-configuration-and-operation-storage.md) selects SQLite for operation and recovery records and
+  introduces user-selected installation archives. It does not relax these recovery safeguards.
 - Implement staging and durable operation records so an interruption at any step is recoverable. Backup storage may be
   on another filesystem, so cross-filesystem moves must not be assumed atomic.
 - Test isolated fixtures for partial downloads, failed writes, interruptions at each operation stage, rollback and
