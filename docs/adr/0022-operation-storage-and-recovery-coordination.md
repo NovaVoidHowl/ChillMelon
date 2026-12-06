@@ -61,12 +61,26 @@ sidecars and refuse them rather than allowing automatic recovery. Keep the Windo
 until SQLite has closed, and set and verify SQLite's `temp_store=MEMORY`. The bootstrap checks its live sidecars before
 committing. SQLite's bundled Unix VFS derives journal, WAL and shared-memory permissions from the database, while its
 Windows VFS relies on the protected directory's inherited ACLs. Tests exercise live rollback journals and WAL sidecars;
-the new Windows guard tests still require a Windows CI run.
+the guarded-connection tests passed in Windows CI.
 
-This is not a general write or recovery API. In particular, future writes to existing databases require validated
-identity, explicit handling of possible hot journals and other recovery data, restricted SQL and settings, and
-durability and crash-recovery tests. The temporary-store setting alone does not secure every SQLite file or arbitrary
-SQL. Do not enable sensitive operation or recovery records until the complete lifecycle is designed and verified.
+Initialisation, validation and the writable-open check coordinate using an exclusive OS-backed `operations.lock`,
+held until SQLite connections close. Validate the lock's privacy and reject links; keep it in the protected application
+directory and do not delete it after use. Acquisition waits up to ten seconds before reporting a timeout. This
+serialises database access between cooperating ChillMelon processes, not external SQLite clients; stop those clients
+before accessing the store. A lock is not evidence that recovery is unnecessary.
+
+For an existing database, refuse any existing journal, WAL or shared-memory sidecar before opening SQLite, preserving
+it for review. Also refuse WAL-mode databases even when no sidecar is present, because reading them can create
+sidecars. For rollback-journal databases, check the header, validate identity, schema version and integrity using a
+read-only connection, check again for sidecars and then open a guarded writable connection while retaining the lock.
+Confirm SQLite did not fall back to read-only access. The public writable check closes that connection and releases the
+lock before returning; its result cannot authorise a later write.
+
+This is not a general write or recovery API. Future writes require restricted SQL and settings, coordination with
+external clients or an explicit exclusion policy, explicit recovery handling, and durability and crash-recovery tests.
+The temporary-store setting alone does not secure every SQLite file or arbitrary SQL. Do not enable sensitive
+operation or recovery records until the complete lifecycle is designed and verified. The new writable-open and lock
+tests still require Windows CI.
 
 ### Plans, operations and liveness
 
