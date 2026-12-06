@@ -48,6 +48,9 @@ pub enum OperationStoreError {
     path: PathBuf,
     detail: String,
   },
+  SidecarPresent {
+    path: PathBuf,
+  },
   HomeUnavailable,
 }
 
@@ -80,6 +83,11 @@ impl fmt::Display for OperationStoreError {
         "operation storage is not private at {}: {detail}",
         path.display()
       ),
+      Self::SidecarPresent { path } => write!(
+        formatter,
+        "SQLite sidecar {} exists; review possible recovery data before creating a database",
+        path.display()
+      ),
       Self::HomeUnavailable => write!(formatter, "cannot determine the user's home directory"),
     }
   }
@@ -94,6 +102,7 @@ impl Error for OperationStoreError {
       Self::Missing { .. }
       | Self::Invalid { .. }
       | Self::InsecureStorage { .. }
+      | Self::SidecarPresent { .. }
       | Self::HomeUnavailable => None,
     }
   }
@@ -129,6 +138,7 @@ impl OperationStore {
       .load()
       .map_err(OperationStoreError::Configuration)?;
     let path = self.path();
+    refuse_existing_sidecars(&path)?;
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
     let temporary_path = temporary.path();
@@ -167,14 +177,25 @@ impl OperationStore {
   /// Validate the database without creating or migrating it.
   pub fn validate(&self) -> Result<(), OperationStoreError> {
     let path = self.path();
-    fs::metadata(&path).map_err(|source| {
+    let metadata = fs::symlink_metadata(&path).map_err(|source| {
       if source.kind() == io::ErrorKind::NotFound {
         OperationStoreError::Missing { path: path.clone() }
       } else {
         io_error("cannot inspect operation database", &path, source)
       }
     })?;
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    #[cfg(target_os = "linux")]
+    {
+      check_initialisation_directory(&self.home.join(".chillmelon"))?;
+      check_private_file(&path, &metadata, rustix::process::geteuid().as_raw())?;
+      check_existing_sidecars(&path)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = metadata;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let connection = Connection::open_with_flags(&path, flags)
       .map_err(|source| sqlite_error("cannot read operation database", &path, source))?;
     let application_id: i32 = connection
       .pragma_query_value(None, "application_id", |row| row.get(0))
@@ -216,6 +237,61 @@ impl OperationStore {
   fn path(&self) -> PathBuf {
     self.home.join(".chillmelon").join("operations.sqlite3")
   }
+}
+
+fn sidecar_paths(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+  ["-journal", "-wal", "-shm"].into_iter().map(|suffix| {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+  })
+}
+
+fn refuse_existing_sidecars(path: &Path) -> Result<(), OperationStoreError> {
+  for sidecar in sidecar_paths(path) {
+    match fs::symlink_metadata(&sidecar) {
+      Ok(_) => return Err(OperationStoreError::SidecarPresent { path: sidecar }),
+      Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+      Err(source) => return Err(io_error("cannot inspect SQLite sidecar", &sidecar, source)),
+    }
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn check_existing_sidecars(path: &Path) -> Result<(), OperationStoreError> {
+  let effective_uid = rustix::process::geteuid().as_raw();
+  for sidecar in sidecar_paths(path) {
+    match fs::symlink_metadata(&sidecar) {
+      Ok(metadata) => check_private_file(&sidecar, &metadata, effective_uid)?,
+      Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+      Err(source) => return Err(io_error("cannot inspect SQLite sidecar", &sidecar, source)),
+    }
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn check_private_file(
+  path: &Path,
+  metadata: &fs::Metadata,
+  effective_uid: u32,
+) -> Result<(), OperationStoreError> {
+  use std::os::unix::fs::MetadataExt;
+
+  if !metadata.file_type().is_file() || metadata.nlink() != 1 {
+    return Err(insecure(
+      path,
+      "expected a regular file without additional links",
+    ));
+  }
+  if metadata.uid() != effective_uid {
+    return Err(insecure(path, "file is not owned by the current user"));
+  }
+  if metadata.mode() & 0o077 != 0 {
+    return Err(insecure(path, "file is accessible to other users"));
+  }
+  Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -295,6 +371,17 @@ mod tests {
     let other_uid = metadata.uid().wrapping_add(1);
     assert!(matches!(
       check_directory_metadata(directory.path(), &metadata, other_uid),
+      Err(OperationStoreError::InsecureStorage { .. })
+    ));
+  }
+
+  #[test]
+  fn file_owned_by_another_user_is_refused() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let metadata = file.as_file().metadata().unwrap();
+    let other_uid = metadata.uid().wrapping_add(1);
+    assert!(matches!(
+      check_private_file(file.path(), &metadata, other_uid),
       Err(OperationStoreError::InsecureStorage { .. })
     ));
   }

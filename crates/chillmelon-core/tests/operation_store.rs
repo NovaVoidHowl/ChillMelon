@@ -122,6 +122,10 @@ fn initialisation_refuses_a_directory_accessible_to_other_users() {
     OperationStore::from_home(home.path()).initialise(ConfirmDatabaseInitialisation),
     Err(OperationStoreError::InsecureStorage { .. })
   ));
+  assert!(matches!(
+    OperationStore::from_home(home.path()).validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
   assert_eq!(fs::read(database).unwrap(), original);
 }
 
@@ -141,6 +145,104 @@ fn initialisation_refuses_a_symlinked_application_directory() {
     .unwrap_err();
   assert!(matches!(error, OperationStoreError::InsecureStorage { .. }));
   assert!(!moved.join("operations.sqlite3").exists());
+}
+
+#[test]
+fn initialisation_preserves_orphaned_sqlite_sidecars() {
+  let home = tempdir().unwrap();
+  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  let directory = home.path().join(".chillmelon");
+  let store = OperationStore::from_home(home.path());
+  for suffix in ["-journal", "-wal", "-shm"] {
+    let sidecar = directory.join(format!("operations.sqlite3{suffix}"));
+    fs::write(&sidecar, b"preserve").unwrap();
+    assert!(matches!(
+      store.initialise(ConfirmDatabaseInitialisation),
+      Err(OperationStoreError::SidecarPresent { .. })
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+    assert!(!directory.join("operations.sqlite3").exists());
+    fs::remove_file(sidecar).unwrap();
+  }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn validation_refuses_unprotected_or_linked_database_and_sidecars() {
+  use std::os::unix::fs::{PermissionsExt, symlink};
+
+  let home = tempdir().unwrap();
+  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let directory = home.path().join(".chillmelon");
+  let database = directory.join("operations.sqlite3");
+  fs::set_permissions(&database, fs::Permissions::from_mode(0o644)).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+
+  let original = directory.join("original.sqlite3");
+  fs::rename(&database, &original).unwrap();
+  symlink(&original, &database).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  fs::remove_file(&database).unwrap();
+  fs::hard_link(&original, &database).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  fs::remove_file(&database).unwrap();
+  fs::rename(&original, &database).unwrap();
+
+  let linked_file = directory.join("linked-file");
+  fs::write(&linked_file, b"preserve").unwrap();
+  fs::set_permissions(&linked_file, fs::Permissions::from_mode(0o600)).unwrap();
+  for suffix in ["-journal", "-wal", "-shm"] {
+    let sidecar = directory.join(format!("operations.sqlite3{suffix}"));
+    fs::write(&sidecar, b"preserve").unwrap();
+    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+      store.validate(),
+      Err(OperationStoreError::InsecureStorage { .. })
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+    fs::remove_file(&sidecar).unwrap();
+    symlink(&database, &sidecar).unwrap();
+    assert!(matches!(
+      store.validate(),
+      Err(OperationStoreError::InsecureStorage { .. })
+    ));
+    fs::remove_file(&sidecar).unwrap();
+    fs::hard_link(&linked_file, &sidecar).unwrap();
+    assert!(matches!(
+      store.validate(),
+      Err(OperationStoreError::InsecureStorage { path, .. }) if path == sidecar
+    ));
+    fs::remove_file(sidecar).unwrap();
+  }
+  store.validate().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn validation_accepts_protected_active_wal_sidecars() {
+  let home = tempdir().unwrap();
+  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let database = home.path().join(".chillmelon/operations.sqlite3");
+  let db = Connection::open(database).unwrap();
+  db.pragma_update(None, "journal_mode", "WAL").unwrap();
+  db.execute_batch("BEGIN IMMEDIATE; UPDATE storage_identity SET name = name;")
+    .unwrap();
+  store.validate().unwrap();
+  db.execute_batch("ROLLBACK;").unwrap();
 }
 
 #[test]

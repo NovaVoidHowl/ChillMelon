@@ -85,10 +85,11 @@ recreated automatically. Before creating a replacement, callers must warn about 
 confirmation; creating one does not resolve interrupted work.
 
 On Linux, database initialisation refuses an application directory that is a symbolic link, is not owned by the
-effective user, or does not have `0700` permissions. It does not change an existing directory's permissions.
-This preliminary check does not protect against directory replacement races or establish security for SQLite
-sidecars. Windows access controls have not yet been implemented. Sensitive operation and recovery records remain
-disabled until their protection is established and tested on both platforms.
+effective user, or does not have `0700` permissions. Validation also checks ownership, permissions and links for the
+database and existing SQLite sidecars. Initialisation on both platforms refuses to replace or discard existing
+sidecars, which may contain recovery data. These preliminary checks do not eliminate path replacement races or ensure
+the security of sidecars created later. Windows access controls have not yet been implemented. Sensitive operation
+and recovery records remain disabled until their protection is established and tested on both platforms.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
