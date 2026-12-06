@@ -65,6 +65,41 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
   }
 }
 
+function Test-ImpersonatedStore([string] $Root, $User, $Password, $Inheritance) {
+  $testHome = Join-Path $Root 'impersonation'
+  New-Item -ItemType Directory -Path $testHome | Out-Null
+  $acl = Get-Acl -LiteralPath $testHome
+  $acl.AddAccessRule((New-AccessRule $User.SID ([System.Security.AccessControl.FileSystemRights]::FullControl) $Inheritance))
+  Set-Acl -LiteralPath $testHome -AclObject $acl
+
+  $start = [System.Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = $probe
+  $start.ArgumentList.Add($testHome)
+  $start.ArgumentList.Add('impersonated')
+  $start.UseShellExecute = $false
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $process = [System.Diagnostics.Process]::Start($start)
+  try {
+    $token = [AccessProbe]::DuplicateTokenForProcess($User.Name, $Password, $User.SID.Value, $process)
+    $process.StandardInput.WriteLine($token)
+    if (-not $process.WaitForExit(30000)) {
+      throw 'Impersonated storage probe timed out'
+    }
+    if ($process.ExitCode -ne 0) {
+      throw "Impersonated storage probe failed: $($process.StandardError.ReadToEnd())"
+    }
+    Write-Host ($process.StandardOutput.ReadToEnd())
+  } finally {
+    if (-not $process.HasExited) {
+      $process.Kill($true)
+      $process.WaitForExit()
+    }
+    $process.Dispose()
+  }
+}
+
 $id = [guid]::NewGuid().ToString('N')
 $name = "cm-$($id.Substring(0, 16))"
 $root = Join-Path ($env:SystemDrive + '\') "chillmelon-access-test-$id"
@@ -80,6 +115,9 @@ try {
   $rootCreated = $true
 
   $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+  if ($current.Value -eq $user.SID.Value) {
+    throw 'The test account must differ from the runner account.'
+  }
   $system = [System.Security.Principal.SecurityIdentifier]::new(
     [System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
   $administrators = [System.Security.Principal.SecurityIdentifier]::new(
@@ -104,6 +142,7 @@ try {
 
   Test-StorageAccess $root 'delete' $user $password
   Test-StorageAccess $root 'wal' $user $password
+  Test-ImpersonatedStore $root $user $password $inherit
   Write-Host 'Separate-user effective-access experiment passed.'
 } finally {
   try {

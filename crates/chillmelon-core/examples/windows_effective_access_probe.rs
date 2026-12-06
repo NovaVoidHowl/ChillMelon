@@ -16,8 +16,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     return Err("unexpected argument".into());
   }
   let mode = mode.to_str().ok_or("journal mode is not Unicode")?;
+  if mode == "impersonated" {
+    return test_impersonated_store(&home);
+  }
   if mode != "delete" && mode != "wal" {
-    return Err("journal mode must be delete or wal".into());
+    return Err("mode must be delete, wal or impersonated".into());
   }
 
   ConfigurationStore::from_home(&home).setup()?;
@@ -46,6 +49,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   transaction.rollback()?;
   drop(connection);
   store.validate()?;
+  Ok(())
+}
+
+#[cfg(windows)]
+fn test_impersonated_store(home: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+  use std::io;
+
+  use chillmelon_core::{
+    ConfigurationStore, ConfirmDatabaseInitialisation, ConfirmDirectoryPermissionChange,
+    OperationStore, OperationStoreError,
+  };
+  use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+
+  let mut token_line = String::new();
+  io::stdin().read_line(&mut token_line)?;
+  let raw = token_line.trim().parse::<usize>()?;
+  if raw == 0 {
+    return Err("test token handle must not be null".into());
+  }
+  // SAFETY: Windows validates the handle duplicated into this process by the CI parent.
+  // The process retains that handle until it exits.
+  if unsafe { ImpersonateLoggedOnUser(raw as *mut std::ffi::c_void) } == 0 {
+    return Err(io::Error::last_os_error().into());
+  }
+  let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+    ConfigurationStore::from_home(home).setup()?;
+    let store = OperationStore::from_home(home);
+    store.protect_directory(ConfirmDirectoryPermissionChange)?;
+    store.initialise(ConfirmDatabaseInitialisation)?;
+    store.validate()?;
+    Ok(())
+  })();
+  // SAFETY: the current thread is impersonating and no subsequent storage calls precede this.
+  if unsafe { RevertToSelf() } == 0 {
+    return Err(io::Error::last_os_error().into());
+  }
+  result?;
+  match OperationStore::from_home(home).validate() {
+    Err(OperationStoreError::InsecureStorage { path, detail })
+      if path == home.join(".chillmelon")
+        && detail == "owner is not the current user, SYSTEM or Administrators" => {}
+    Ok(()) => {
+      return Err(
+        "the process identity unexpectedly accepted the impersonated user's store".into(),
+      );
+    }
+    Err(error) => {
+      return Err(format!("unexpected failure after reverting impersonation: {error}").into());
+    }
+  }
+  println!("Impersonated-user storage setup and validation passed.");
   Ok(())
 }
 
