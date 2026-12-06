@@ -93,9 +93,14 @@ permissions, and rejects symlinked ancestors; Windows holds directory handles wi
 setup and validation and rejects reparse-point ancestors. These guards target other unprivileged users, not malicious
 processes running as the same user or administrators. Windows setup and validation also check restricted directory,
 database and existing sidecar ACLs. Tightening an existing directory is a separate, explicitly confirmed action that
-can affect permissions on existing children and can partially succeed on failure. Windows runtime and effective-access
-validation of these ACL checks remains outstanding. Sensitive operation and recovery records remain disabled until
-their protection is established and tested on both platforms.
+can affect permissions on existing children and can partially succeed on failure. Windows runtime tests have exercised
+the ACL checks on a Windows runner; separate-user effective-access validation and review of the Windows security code
+remain outstanding. Sensitive operation and recovery records remain disabled until their protection is established
+and tested on both platforms.
+
+A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
+access to the protected directory, database and live SQLite sidecars. Its results require Windows runtime validation;
+it does not replace review of the Windows security code.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
