@@ -87,20 +87,22 @@ confirmation; creating one does not resolve interrupted work.
 On Linux, database initialisation refuses an application directory that is a symbolic link, is not owned by the
 effective user, or does not have `0700` permissions. Validation also checks ownership, permissions and links for the
 database and existing SQLite sidecars. Initialisation on both platforms refuses to replace or discard existing
-sidecars, which may contain recovery data. These preliminary checks do not eliminate path replacement races or ensure
-the security of sidecars created later. Linux now checks each path component for trusted ownership and replacement
+sidecars, which may contain recovery data. Linux checks each path component for trusted ownership and replacement
 permissions, and rejects symlinked ancestors; Windows holds directory handles without delete sharing during database
 setup and validation and rejects reparse-point ancestors. These guards target other unprivileged users, not malicious
 processes running as the same user or administrators. Windows setup and validation also check restricted directory,
 database and existing sidecar ACLs. Tightening an existing directory is a separate, explicitly confirmed action that
-can affect permissions on existing children and can partially succeed on failure. Windows CI has exercised the ACL
-checks and a separate-user access experiment; a local security review found no vulnerabilities but identified further
-test gaps. Sensitive operation and recovery records remain disabled until their protection is established and tested
-on both platforms.
+can affect permissions on existing children and can partially succeed on failure.
+
+The empty-database bootstrap uses a guarded connection, restricts SQLite temporary storage to memory, and checks its
+live sidecars before committing. This is not yet a general write or recovery API: existing database identity, hot
+journals, allowed SQL, durability and crash recovery need further work. Sensitive operation and recovery records remain
+disabled until their protection is established and tested on both platforms.
 
 A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
 access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
-Windows runner. Additional impersonation, junction and concurrent-replacement tests require Windows CI validation.
+Windows runner. Impersonation, junction and concurrent-replacement tests also passed in subsequent Windows CI. The
+new guarded-connection tests still require a Windows CI run.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and

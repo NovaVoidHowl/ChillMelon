@@ -27,6 +27,101 @@ pub struct OperationStore {
   home: PathBuf,
 }
 
+struct GuardedConnection {
+  // Fields drop in declaration order, so SQLite closes while Windows handles are held.
+  connection: Connection,
+  path: PathBuf,
+  #[cfg(windows)]
+  _path_guard: Vec<fs::File>,
+  #[cfg(windows)]
+  _database_guard: fs::File,
+}
+
+impl GuardedConnection {
+  fn open(path: &Path, write: bool) -> Result<Self, OperationStoreError> {
+    let directory = path
+      .parent()
+      .ok_or_else(|| invalid(path, "missing parent directory"))?;
+    let metadata = fs::symlink_metadata(path).map_err(|source| {
+      if source.kind() == io::ErrorKind::NotFound {
+        OperationStoreError::Missing {
+          path: path.to_path_buf(),
+        }
+      } else {
+        io_error("cannot inspect operation database", path, source)
+      }
+    })?;
+    #[cfg(target_os = "linux")]
+    {
+      check_initialisation_directory(directory)?;
+      check_private_file(path, &metadata, rustix::process::geteuid().as_raw())?;
+      check_existing_sidecars(path)?;
+    }
+    #[cfg(windows)]
+    let _path_guard = crate::windows_storage_path::hold_storage_ancestors(directory)
+      .map_err(|source| io_error("cannot protect operation storage path", directory, source))?;
+    #[cfg(windows)]
+    let _database_guard = {
+      crate::windows_storage_acl::check_directory(directory)?;
+      let file = crate::windows_storage_acl::open_checked_file(path)?;
+      check_existing_sidecars(path)?;
+      file
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = metadata;
+    // A writable open is currently used only for a newly staged database.
+    // Do not allow SQLite to recover or discard pre-existing sidecars.
+    if write {
+      refuse_existing_sidecars(path)?;
+    }
+    let flags = if write {
+      OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+      OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let connection = Connection::open_with_flags(path, flags)
+      .map_err(|source| sqlite_error("cannot open operation database", path, source))?;
+    if write {
+      connection
+        .pragma_update(None, "temp_store", "MEMORY")
+        .map_err(|source| sqlite_error("cannot protect SQLite temporary data", path, source))?;
+      let temp_store: i32 = connection
+        .pragma_query_value(None, "temp_store", |row| row.get(0))
+        .map_err(|source| sqlite_error("cannot protect SQLite temporary data", path, source))?;
+      if temp_store != 2 {
+        return Err(invalid(
+          path,
+          "SQLite temporary data is not restricted to memory",
+        ));
+      }
+    }
+    Ok(Self {
+      connection,
+      path: path.to_path_buf(),
+      #[cfg(windows)]
+      _path_guard,
+      #[cfg(windows)]
+      _database_guard,
+    })
+  }
+
+  fn close(self) -> Result<(), OperationStoreError> {
+    let Self {
+      connection,
+      path,
+      #[cfg(windows)]
+      _path_guard,
+      #[cfg(windows)]
+      _database_guard,
+    } = self;
+    connection
+      .close()
+      .map_err(|(_, source)| sqlite_error("cannot close operation database", &path, source))
+  }
+}
+
 /// A failure preparing or checking the operation database.
 #[derive(Debug)]
 pub enum OperationStoreError {
@@ -169,10 +264,9 @@ impl OperationStore {
     let temporary_path = temporary.path();
     #[cfg(windows)]
     crate::windows_storage_acl::check_open_file(temporary.as_file(), temporary_path)?;
-    let mut connection =
-      Connection::open_with_flags(temporary_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
-    let transaction = connection
+    let mut guarded = GuardedConnection::open(temporary_path, true)?;
+    let transaction = guarded
+      .connection
       .transaction()
       .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
     transaction
@@ -185,12 +279,12 @@ impl OperationStore {
       )
       })
       .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
+    #[cfg(any(target_os = "linux", windows))]
+    check_existing_sidecars(temporary_path)?;
     transaction
       .commit()
       .map_err(|source| sqlite_error("cannot commit operation database", &path, source))?;
-    connection
-      .close()
-      .map_err(|(_, source)| sqlite_error("cannot close operation database", &path, source))?;
+    guarded.close()?;
     temporary
       .as_file()
       .sync_all()
@@ -205,43 +299,8 @@ impl OperationStore {
   pub fn validate(&self) -> Result<(), OperationStoreError> {
     let directory = self.absolute_home()?.join(".chillmelon");
     let path = directory.join("operations.sqlite3");
-    let metadata = fs::symlink_metadata(&path).map_err(|source| {
-      if source.kind() == io::ErrorKind::NotFound {
-        OperationStoreError::Missing { path: path.clone() }
-      } else {
-        io_error("cannot inspect operation database", &path, source)
-      }
-    })?;
-    #[cfg(windows)]
-    let _path_guard = crate::windows_storage_path::hold_storage_ancestors(&directory)
-      .map_err(|source| io_error("cannot protect operation storage path", &directory, source))?;
-    #[cfg(windows)]
-    let _file_guards = {
-      crate::windows_storage_acl::check_directory(&directory)?;
-      let mut files = vec![crate::windows_storage_acl::open_checked_file(&path)?];
-      for sidecar in sidecar_paths(&path) {
-        match crate::windows_storage_acl::open_checked_file(&sidecar) {
-          Ok(file) => files.push(file),
-          Err(OperationStoreError::Io { source, .. })
-            if source.kind() == io::ErrorKind::NotFound => {}
-          Err(error) => return Err(error),
-        }
-      }
-      files
-    };
-    #[cfg(target_os = "linux")]
-    {
-      check_initialisation_directory(&directory)?;
-      check_private_file(&path, &metadata, rustix::process::geteuid().as_raw())?;
-      check_existing_sidecars(&path)?;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = metadata;
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
-    #[cfg(target_os = "linux")]
-    let flags = flags | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let connection = Connection::open_with_flags(&path, flags)
-      .map_err(|source| sqlite_error("cannot read operation database", &path, source))?;
+    let guarded = GuardedConnection::open(&path, false)?;
+    let connection = &guarded.connection;
     let application_id: i32 = connection
       .pragma_query_value(None, "application_id", |row| row.get(0))
       .map_err(|source| sqlite_error("cannot read database identity", &path, source))?;
@@ -312,6 +371,18 @@ fn check_existing_sidecars(path: &Path) -> Result<(), OperationStoreError> {
       Ok(metadata) => check_private_file(&sidecar, &metadata, effective_uid)?,
       Err(source) if source.kind() == io::ErrorKind::NotFound => {}
       Err(source) => return Err(io_error("cannot inspect SQLite sidecar", &sidecar, source)),
+    }
+  }
+  Ok(())
+}
+
+#[cfg(windows)]
+fn check_existing_sidecars(path: &Path) -> Result<(), OperationStoreError> {
+  for sidecar in sidecar_paths(path) {
+    match crate::windows_storage_acl::open_checked_file(&sidecar) {
+      Ok(_) => {}
+      Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
+      Err(error) => return Err(error),
     }
   }
   Ok(())
@@ -475,6 +546,157 @@ fn invalid(path: &Path, detail: &str) -> OperationStoreError {
   OperationStoreError::Invalid {
     path: path.to_path_buf(),
     detail: detail.to_owned(),
+  }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod guarded_connection_tests {
+  use super::*;
+
+  fn setup() -> (tempfile::TempDir, PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    ConfigurationStore::from_home(home.path()).setup().unwrap();
+    let store = OperationStore::from_home(home.path());
+    #[cfg(windows)]
+    store
+      .protect_directory(ConfirmDirectoryPermissionChange)
+      .unwrap();
+    store.initialise(ConfirmDatabaseInitialisation).unwrap();
+    let path = home.path().join(".chillmelon/operations.sqlite3");
+    (home, path)
+  }
+
+  #[test]
+  fn guarded_writer_checks_live_rollback_journal_and_rolls_back() {
+    let (home, path) = setup();
+    let mut guarded = GuardedConnection::open(&path, true).unwrap();
+    let temp_store: i32 = guarded
+      .connection
+      .pragma_query_value(None, "temp_store", |row| row.get(0))
+      .unwrap();
+    assert_eq!(temp_store, 2);
+    let tx = guarded.connection.transaction().unwrap();
+    tx.execute_batch("UPDATE storage_identity SET name = 'temporary';")
+      .unwrap();
+    let journal = sidecar_paths(&path).next().unwrap();
+    assert!(journal.exists());
+    check_existing_sidecars(&path).unwrap();
+    tx.rollback().unwrap();
+    guarded.close().unwrap();
+    assert!(!journal.exists());
+    OperationStore::from_home(home.path()).validate().unwrap();
+  }
+
+  #[test]
+  fn guarded_writer_checks_live_wal_sidecars_and_closes_cleanly() {
+    let (home, path) = setup();
+    let mut guarded = GuardedConnection::open(&path, true).unwrap();
+    let actual: String = guarded
+      .connection
+      .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+      .unwrap();
+    assert_eq!(actual.to_ascii_lowercase(), "wal");
+    let tx = guarded.connection.transaction().unwrap();
+    tx.execute_batch("UPDATE storage_identity SET name = 'temporary';")
+      .unwrap();
+    for sidecar in sidecar_paths(&path).skip(1) {
+      assert!(sidecar.exists(), "missing {}", sidecar.display());
+    }
+    check_existing_sidecars(&path).unwrap();
+    tx.rollback().unwrap();
+    guarded.close().unwrap();
+    for sidecar in sidecar_paths(&path).skip(1) {
+      assert!(!sidecar.exists(), "remaining {}", sidecar.display());
+    }
+    OperationStore::from_home(home.path()).validate().unwrap();
+  }
+
+  #[test]
+  fn guarded_writer_preserves_existing_sidecars() {
+    let (_home, path) = setup();
+    let before = fs::read(&path).unwrap();
+    for sidecar in sidecar_paths(&path) {
+      fs::write(&sidecar, b"preserve").unwrap();
+      #[cfg(target_os = "linux")]
+      {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+      }
+      assert!(matches!(
+        GuardedConnection::open(&path, true),
+        Err(OperationStoreError::SidecarPresent { path }) if path == sidecar
+      ));
+      assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+      assert_eq!(fs::read(&path).unwrap(), before);
+      fs::remove_file(sidecar).unwrap();
+    }
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn guarded_writer_keeps_ancestors_held_until_close() {
+    let (home, path) = setup();
+    let moved = home.path().join("moved");
+    let directory = home.path().join(".chillmelon");
+    let guarded = GuardedConnection::open(&path, true).unwrap();
+    assert!(fs::rename(&directory, &moved).is_err());
+    guarded.close().unwrap();
+    fs::rename(&directory, &moved).unwrap();
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn guarded_writer_keeps_ancestors_held_until_drop() {
+    let (home, path) = setup();
+    let moved = home.path().join("moved");
+    let directory = home.path().join(".chillmelon");
+    let guarded = GuardedConnection::open(&path, true).unwrap();
+    assert!(fs::rename(&directory, &moved).is_err());
+    drop(guarded);
+    fs::rename(&directory, &moved).unwrap();
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn guarded_writer_refuses_insecure_existing_sidecars_without_modification() {
+    let (_home, path) = setup();
+    let before = fs::read(&path).unwrap();
+    for sidecar in sidecar_paths(&path) {
+      fs::write(&sidecar, b"preserve").unwrap();
+      let status = std::process::Command::new("icacls")
+        .arg(&sidecar)
+        .args(["/grant", "*S-1-1-0:R"])
+        .status()
+        .unwrap();
+      assert!(status.success(), "icacls failed: {status}");
+      assert!(matches!(
+        GuardedConnection::open(&path, true),
+        Err(OperationStoreError::InsecureStorage { path, .. }) if path == sidecar
+      ));
+      assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+      assert_eq!(fs::read(&path).unwrap(), before);
+      fs::remove_file(sidecar).unwrap();
+    }
+  }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn guarded_writer_refuses_insecure_existing_sidecars_without_modification() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_home, path) = setup();
+    let before = fs::read(&path).unwrap();
+    for sidecar in sidecar_paths(&path) {
+      fs::write(&sidecar, b"preserve").unwrap();
+      fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o644)).unwrap();
+      assert!(matches!(
+        GuardedConnection::open(&path, true),
+        Err(OperationStoreError::InsecureStorage { path, .. }) if path == sidecar
+      ));
+      assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+      assert_eq!(fs::read(&path).unwrap(), before);
+      fs::remove_file(sidecar).unwrap();
+    }
   }
 }
 
