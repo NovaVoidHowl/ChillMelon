@@ -91,9 +91,11 @@ sidecars, which may contain recovery data. These preliminary checks do not elimi
 the security of sidecars created later. Linux now checks each path component for trusted ownership and replacement
 permissions, and rejects symlinked ancestors; Windows holds directory handles without delete sharing during database
 setup and validation and rejects reparse-point ancestors. These guards target other unprivileged users, not malicious
-processes running as the same user or administrators. Windows ACL enforcement is not yet implemented and the Windows
-path guard still needs runtime validation. Sensitive operation and recovery records remain disabled until their
-protection is established and tested on both platforms.
+processes running as the same user or administrators. Windows setup and validation also check restricted directory,
+database and existing sidecar ACLs. Tightening an existing directory is a separate, explicitly confirmed action that
+can affect permissions on existing children and can partially succeed on failure. Windows runtime and effective-access
+validation of these ACL checks remains outstanding. Sensitive operation and recovery records remain disabled until
+their protection is established and tested on both platforms.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
