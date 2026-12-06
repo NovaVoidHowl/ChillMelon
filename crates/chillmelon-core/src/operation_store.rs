@@ -44,6 +44,10 @@ pub enum OperationStoreError {
     path: PathBuf,
     detail: String,
   },
+  InsecureStorage {
+    path: PathBuf,
+    detail: String,
+  },
   HomeUnavailable,
 }
 
@@ -71,6 +75,11 @@ impl fmt::Display for OperationStoreError {
         "invalid operation database {}: {detail}",
         path.display()
       ),
+      Self::InsecureStorage { path, detail } => write!(
+        formatter,
+        "operation storage is not private at {}: {detail}",
+        path.display()
+      ),
       Self::HomeUnavailable => write!(formatter, "cannot determine the user's home directory"),
     }
   }
@@ -82,7 +91,10 @@ impl Error for OperationStoreError {
       Self::Configuration(source) => Some(source),
       Self::Io { source, .. } => Some(source),
       Self::Sqlite { source, .. } => Some(source),
-      Self::Missing { .. } | Self::Invalid { .. } | Self::HomeUnavailable => None,
+      Self::Missing { .. }
+      | Self::Invalid { .. }
+      | Self::InsecureStorage { .. }
+      | Self::HomeUnavailable => None,
     }
   }
 }
@@ -110,11 +122,13 @@ impl OperationStore {
     &self,
     _confirmation: ConfirmDatabaseInitialisation,
   ) -> Result<(), OperationStoreError> {
+    let directory = self.home.join(".chillmelon");
+    #[cfg(target_os = "linux")]
+    check_initialisation_directory(&directory)?;
     ConfigurationStore::from_home(&self.home)
       .load()
       .map_err(OperationStoreError::Configuration)?;
     let path = self.path();
-    let directory = self.home.join(".chillmelon");
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
     let temporary_path = temporary.path();
@@ -204,6 +218,47 @@ impl OperationStore {
   }
 }
 
+#[cfg(target_os = "linux")]
+fn check_initialisation_directory(path: &Path) -> Result<(), OperationStoreError> {
+  let metadata = fs::symlink_metadata(path)
+    .map_err(|source| io_error("cannot inspect operation storage directory", path, source))?;
+  check_directory_metadata(path, &metadata, rustix::process::geteuid().as_raw())
+}
+
+#[cfg(target_os = "linux")]
+fn check_directory_metadata(
+  path: &Path,
+  metadata: &fs::Metadata,
+  effective_uid: u32,
+) -> Result<(), OperationStoreError> {
+  use std::os::unix::fs::MetadataExt;
+
+  if !metadata.file_type().is_dir() {
+    return Err(insecure(
+      path,
+      "expected a directory, not a link or other file",
+    ));
+  }
+  if metadata.uid() != effective_uid {
+    return Err(insecure(path, "directory is not owned by the current user"));
+  }
+  if metadata.mode() & 0o7777 != 0o700 {
+    return Err(insecure(
+      path,
+      "directory permissions must be 0700; review them before retrying",
+    ));
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn insecure(path: &Path, detail: &str) -> OperationStoreError {
+  OperationStoreError::InsecureStorage {
+    path: path.to_path_buf(),
+    detail: detail.to_owned(),
+  }
+}
+
 fn io_error(action: &'static str, path: &Path, source: io::Error) -> OperationStoreError {
   OperationStoreError::Io {
     action,
@@ -224,5 +279,23 @@ fn invalid(path: &Path, detail: &str) -> OperationStoreError {
   OperationStoreError::Invalid {
     path: path.to_path_buf(),
     detail: detail.to_owned(),
+  }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+  use std::os::unix::fs::MetadataExt;
+
+  use super::*;
+
+  #[test]
+  fn directory_owned_by_another_user_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = fs::symlink_metadata(directory.path()).unwrap();
+    let other_uid = metadata.uid().wrapping_add(1);
+    assert!(matches!(
+      check_directory_metadata(directory.path(), &metadata, other_uid),
+      Err(OperationStoreError::InsecureStorage { .. })
+    ));
   }
 }
