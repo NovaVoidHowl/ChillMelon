@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -20,6 +21,7 @@ public static class AccessProbe
   private const uint ListDirectory = 1;
   private const uint AddFile = 2;
   private const uint DeleteChild = 0x40;
+  private const uint DuplicateSameAccess = 2;
   private const int AccessDenied = 5;
 
   [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -32,34 +34,23 @@ public static class AccessProbe
     string path, uint access, uint share, IntPtr security, uint creation,
     uint flags, IntPtr template);
 
+  [DllImport("kernel32.dll")]
+  private static extern IntPtr GetCurrentProcess();
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool DuplicateHandle(
+    IntPtr sourceProcess, IntPtr source, IntPtr targetProcess, out IntPtr target,
+    uint access, bool inherit, uint options);
+
   public static void Run(
     string username, SecureString password, string expectedSid, string directory,
     string[] files, string controlDirectory, string controlFile)
   {
-    IntPtr passwordPointer = Marshal.SecureStringToGlobalAllocUnicode(password);
-    SafeAccessTokenHandle token;
-    try
-    {
-      if (!LogonUser(username, ".", passwordPointer, 3, 0, out token))
-        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot log on the test user");
-    }
-    finally
-    {
-      Marshal.ZeroFreeGlobalAllocUnicode(passwordPointer);
-    }
-
-    using (token)
+    using (SafeAccessTokenHandle token = LogOn(username, password))
     {
       WindowsIdentity.RunImpersonated(token, () =>
       {
-        using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-        {
-          if (identity.User == null || identity.User.Value != expectedSid)
-            throw new InvalidOperationException("The impersonated user SID does not match");
-          if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
-            throw new InvalidOperationException("The test user must not be an administrator");
-        }
-
+        AssertIdentity(expectedSid);
         CheckDirectory(controlDirectory, true);
         CheckFile(controlFile, true);
         string home = Directory.GetParent(directory).FullName;
@@ -70,6 +61,46 @@ public static class AccessProbe
         foreach (string file in files)
           CheckFile(file, false);
       });
+    }
+  }
+
+  public static long DuplicateTokenForProcess(
+    string username, SecureString password, string expectedSid, Process process)
+  {
+    using (SafeAccessTokenHandle token = LogOn(username, password))
+    {
+      WindowsIdentity.RunImpersonated(token, () => AssertIdentity(expectedSid));
+      if (!DuplicateHandle(
+        GetCurrentProcess(), token.DangerousGetHandle(), process.Handle,
+        out IntPtr duplicated, 0, false, DuplicateSameAccess))
+        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot duplicate the test token");
+      return duplicated.ToInt64();
+    }
+  }
+
+  private static SafeAccessTokenHandle LogOn(string username, SecureString password)
+  {
+    IntPtr passwordPointer = Marshal.SecureStringToGlobalAllocUnicode(password);
+    try
+    {
+      if (!LogonUser(username, ".", passwordPointer, 3, 0, out SafeAccessTokenHandle token))
+        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot log on the test user");
+      return token;
+    }
+    finally
+    {
+      Marshal.ZeroFreeGlobalAllocUnicode(passwordPointer);
+    }
+  }
+
+  private static void AssertIdentity(string expectedSid)
+  {
+    using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+    {
+      if (identity.User == null || identity.User.Value != expectedSid)
+        throw new InvalidOperationException("The impersonated user SID does not match");
+      if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        throw new InvalidOperationException("The test user must not be an administrator");
     }
   }
 
