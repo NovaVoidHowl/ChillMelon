@@ -15,9 +15,9 @@ The project is a public GitHub repository. Its repository ID is `1477014480`. Gi
 endpoint can look up attestations by subject digest and returns the repository ID and a bundle URL. The bundle URL
 is a temporary access URL and must not be logged or persisted.
 
-The Rust `sigstore` crate supports Sigstore bundle verification, digest matching, certificate policies and a
-Sigstore public-good trust root backed by TUF. However, the crate describes itself as experimental. Its suitability
-for verifying GitHub-generated artifact attestations must be demonstrated before production use.
+An in-process Rust verifier must support Sigstore bundle verification, digest matching, certificate policies and a
+Sigstore public-good trust root backed by TUF. Its suitability for verifying GitHub-generated artifact attestations
+must be demonstrated before production use.
 
 ## Decision
 
@@ -44,10 +44,9 @@ for the signed certificate identity, subject digest, or separate AWS approval.
 
 ### Rust implementation gate
 
-Evaluate the `sigstore` crate as a candidate verifier, with only the required verification and trust-root features
-enabled. Its current documented policies cover the OIDC issuer and GitHub workflow name, repository, ref and
-trigger. The prototype must demonstrate a safe check of the signed numeric repository identifier as well; do not
-silently replace that requirement with a repository-name check.
+Evaluate in-process Rust verifiers with only the required verification and trust-root features enabled. The
+prototype must demonstrate a safe check of the signed numeric repository identifier as well as the issuer and
+workflow identity; do not silently replace the repository-ID requirement with a repository-name check.
 
 Before enabling self-update, build a prototype that:
 
@@ -65,8 +64,74 @@ Before enabling self-update, build a prototype that:
    transparency evidence, stale trust data and malformed API responses.
 
 Use local fixtures for repeatable automated tests; live GitHub and Sigstore checks are a release-validation step, not
-a test-suite dependency. If the crate or another in-process Rust implementation cannot satisfy the policy reliably,
-keep automatic updates disabled until a suitable verifier is selected. Manual installation remains available.
+a test-suite dependency. If no in-process Rust implementation can satisfy the policy reliably, keep automatic updates
+disabled until a suitable verifier is selected. Manual installation remains available.
+
+### Initial evaluation
+
+An isolated Linux experiment tested `sigstore` 0.15.1 with the `verify`, `sigstore-trust-root` and `rustls-tls`
+features. It used the public `cli/cli` v2.50.0 `artifact.zip` and its GitHub attestation, without executing the
+artifact. Offline `gh attestation verify` 2.106.0 accepted the artifact and bundle using a trusted root obtained with
+`gh attestation trusted-root`. The verified certificate identified repository ID `212613049` and workflow
+`.github/workflows/deployment.yml` at `refs/heads/trunk`; the predicate was SLSA provenance v1. This is not a
+ChillMelon release-tag test.
+
+The `sigstore` 0.15.1 verifier rejected that same genuine bundle with a transparency consistency error. The Rekor
+envelope hash matches an envelope containing an empty `keyid` field, whereas that field is absent from the bundled
+envelope and the crate's re-serialisation. The crate separately rejected a wrong artifact, issuer, workflow,
+signature and missing inclusion proof; these rejections alone do not demonstrate complete verification.
+
+A separate GitHub attestation fixture shipped with the crate was accepted using its recorded subject digest and
+certificate identity. The actual artifact was not checked in this second test. In offline mode, the verifier still
+accepted the fixture when its inclusion-proof root, signed entry timestamp, or integrated time were individually
+altered. Its source explicitly marks Merkle inclusion and signed entry timestamp verification as unimplemented.
+For comparison, GitHub CLI rejected the corresponding individual alterations to the `cli/cli` bundle.
+
+These results disqualify `sigstore` 0.15.1 alone from satisfying the required policy. Keep self-updates disabled
+until an in-process verifier demonstrably implements all required checks. This experiment did not validate the
+signed numeric repository-ID policy, ChillMelon's future workflow, Windows, expired trust metadata or AWS approval.
+
+### Follow-up: `sigstore-verify` 0.18.0
+
+An isolated Linux prototype tested the newer modular `sigstore-verify` 0.18.0 API against the same public
+`cli/cli` v2.50.0 Windows ARM64 release asset and repository-scoped GitHub attestation. The downloaded ZIP was not
+executed. Its SHA-256 was `8aad120b416386b4269ef62c8fdebcad31a70847297817a149daf927edc85548`, and the API response's
+repository ID was checked as `212613049`.
+
+The verifier accepted the actual artifact bytes with both the embedded Sigstore public-good trust root and a
+current root fetched and validated through TUF. The returned result reported the certificate chain, SCT, exact
+workflow identity, OIDC issuer, integrated time and transparency log as verified. This is the correct trust root
+for this public Rekor-backed bundle. The GitHub-specific root embedded in the crate has no Rekor logs and rejects
+this bundle with an unknown-log error.
+The same artifact and bundle had also passed the earlier offline `gh attestation verify` 2.106.0 cross-check.
+
+The prototype rejected a wrong artifact digest and altered artifact bytes, wrong issuer, workflow or ref, altered
+signature, missing or tampered inclusion proof, tampered signed entry timestamp, altered integrated time, and a
+modified DSSE predicate payload. It decoded the verified DSSE payload and confirmed the predicate type is
+`https://slsa.dev/provenance/v1`. The library does not itself enforce the required predicate type, so the updater
+must check it after successful signature verification. Likewise, the certificate's verified CI claims expose the
+numeric repository identifier; an application-level check accepted `212613049` and rejected ChillMelon's expected
+ID `1477014480` for this intentionally unrelated test repository.
+
+These results make `sigstore-verify` 0.18.0 a promising candidate and resolve the transparency-verification gaps
+observed in `sigstore` 0.15.1 for this tested case. They do not constitute production approval.
+
+### Linux and Windows runner validation
+
+On 6 December 2026, [validation run 47656934488](https://github.com/NovaVoidHowl/ChillMelon/actions/runs/47656934488)
+passed on GitHub-hosted Ubuntu and Windows x64 runners for commit `9618324`. The
+[isolated tests](https://github.com/NovaVoidHowl/ChillMelon/tree/9618324cc75b68d18a38be9392b5fdc11652fd86/tests/sigstore-validation)
+on the validation branch verified the public `cli/cli` attestation against a
+pinned digest and embedded public-good trust root, including identity and transparency checks and tampering cases.
+Separate live checks downloaded and verified the actual release asset, rejected altered bytes, fetched current TUF
+metadata into a temporary cache, reloaded it offline and rejected expired metadata. An empty offline cache was
+also rejected. A [subsequent run](https://github.com/NovaVoidHowl/ChillMelon/actions/runs/47658058110) also passed
+on both runners after updating the checkout action.
+
+The runner's artifact verification used the embedded root; its TUF cache checks did not verify that artifact using
+the fetched root. These tests do not establish secure production cache handling, ChillMelon's release workflow and
+policy, API and bundle-download redirect handling, or independent AWS approval. Keep self-updates gated until the
+remaining acceptance criteria are demonstrated.
 
 ## Alternatives considered
 
@@ -74,13 +139,12 @@ keep automatic updates disabled until a suitable verifier is selected. Manual in
   complicates the standalone distribution model.
 - Trust the GitHub owner/repository name alone: simpler, but does not detect repository renames or name reuse.
 - Trust a checksum without an attestation: checks byte equality but does not establish build provenance.
-- Select `sigstore` immediately: its API appears to cover the required primitives, but the crate is explicitly
-  experimental and signed repository-ID enforcement has not yet been proven.
+- Select `sigstore` 0.15.1: its tested bundle verifier did not fully validate the required transparency evidence.
 
 ## Consequences
 
-- The crate choice remains conditional on the prototype; its Apache-2.0 licence does not remove the need to assess its
-  experimental status, API stability, dependency footprint and supported platforms.
+- The crate choice remains conditional on the prototype; an Apache-2.0 licence does not remove the need to assess
+  maintenance status, API stability, dependency footprint and supported platforms.
 - Pin the repository ID and expected identity policy in the updater, and document the process for any intentional
   move to a new source repository or release workflow.
 - GitHub API and Sigstore trust-root availability may affect online update checks. Offline use must follow the
@@ -96,4 +160,8 @@ keep automatic updates disabled until a suitable verifier is selected. Manual in
 - [GitHub REST API: Repository attestations](https://docs.github.com/en/rest/repos/attestations)
 - [GitHub CLI: `gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify)
 - [`sigstore` crate documentation](https://docs.rs/sigstore/latest/sigstore/)
+- [`sigstore` 0.15.1 bundle verifier source](https://docs.rs/sigstore/0.15.1/src/sigstore/bundle/verify/verifier.rs.html)
+- [`sigstore` 0.15.1 GitHub attestation fixture](https://docs.rs/crate/sigstore/0.15.1/source/tests/data/bundle_v03.json)
+- [`sigstore-verify` 0.18.0 documentation](https://docs.rs/sigstore-verify/0.18.0/sigstore_verify/)
+- [`sigstore-trust-root` 0.18.0 documentation](https://docs.rs/sigstore-trust-root/0.18.0/sigstore_trust_root/)
 - [ChillMelon repository metadata](https://api.github.com/repos/NovaVoidHowl/ChillMelon)
