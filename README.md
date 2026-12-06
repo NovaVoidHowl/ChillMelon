@@ -108,7 +108,8 @@ disabled until their protection is established and tested on both platforms.
 A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
 access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
 Windows runner. Impersonation, junction and concurrent-replacement tests also passed in subsequent Windows CI. The
-guarded-connection tests passed in Windows CI; the new writable-open and lock tests still require a Windows CI run.
+guarded-connection, writable-open and lock tests passed in Windows CI. An extension checking separate-user access to
+the lock file still requires a Windows CI run.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
