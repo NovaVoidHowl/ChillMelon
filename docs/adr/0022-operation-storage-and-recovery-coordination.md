@@ -32,12 +32,19 @@ As an initial Linux safeguard, empty-database setup requires the application dir
 owned by the effective user with mode `0700`. Refuse unsafe existing directories rather than silently changing their
 permissions. Linux validation checks the database and existing sidecars for restricted permissions, ownership and
 links. Initialisation refuses existing SQLite sidecars on either platform, preserving them for review. These
-preliminary checks do not eliminate path replacement races or secure sidecars created after inspection; they are not
-sufficient to permit sensitive records. Windows access-control handling remains to be implemented and verified.
+preliminary checks do not secure sidecars created after inspection and are not sufficient to permit sensitive records.
+Windows access-control handling remains to be implemented and verified.
 
 If existing directory permissions need tightening, explain the impact on existing files and require explicit user
 consent before changing them. If consent is not given or access controls cannot be established and verified, stop and
 report the problem; do not silently modify permissions.
+
+Protect storage paths against replacement by other unprivileged users; do not claim protection against malicious
+processes running as the same user or against privileged administrators. On Linux, inspect each existing path component
+through directory-relative no-follow handles and require trusted ownership and parent permissions that prevent
+replacement. Sticky writable ancestors are acceptable only when their next existing component has a trusted owner.
+On Windows, hold directory handles that deny delete sharing through database access and reject reparse points. These
+guards still require platform testing and do not replace ACL enforcement or protect future unimplemented workflows.
 
 ### Plans, operations and liveness
 
