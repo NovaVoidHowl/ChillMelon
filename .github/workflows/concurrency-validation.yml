@@ -1,0 +1,35 @@
+name: Configuration concurrency validation
+
+on:
+  push:
+    branches:
+      - test/config-concurrency-validation
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: tests/concurrency-validation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare stable Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run process tests
+        run: cargo test --locked --test processes -- --nocapture
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
