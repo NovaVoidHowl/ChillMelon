@@ -1,0 +1,228 @@
+use std::error::Error;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::{ConfigurationStore, ConfigurationStoreError};
+
+const APPLICATION_ID: i32 = 0x4348_4d4c;
+const SCHEMA_VERSION: i32 = 1;
+const STORE_IDENTITY: &str = "ChillMelon operation storage";
+
+/// Caller confirmation that the user was warned about possible lost history.
+///
+/// Present that warning and obtain explicit consent before constructing this value.
+/// Creating a database does not resolve any interrupted operations.
+pub struct ConfirmDatabaseInitialisation;
+
+/// Initial database lifecycle only; operation and recovery records are not yet implemented.
+pub struct OperationStore {
+  home: PathBuf,
+}
+
+/// A failure preparing or checking the operation database.
+#[derive(Debug)]
+pub enum OperationStoreError {
+  Missing {
+    path: PathBuf,
+  },
+  Configuration(ConfigurationStoreError),
+  Io {
+    action: &'static str,
+    path: PathBuf,
+    source: io::Error,
+  },
+  Sqlite {
+    action: &'static str,
+    path: PathBuf,
+    source: rusqlite::Error,
+  },
+  Invalid {
+    path: PathBuf,
+    detail: String,
+  },
+  HomeUnavailable,
+}
+
+impl fmt::Display for OperationStoreError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Missing { path } => write!(
+        formatter,
+        "operation database is missing at {}; setup or recovery is required and history may be lost",
+        path.display()
+      ),
+      Self::Configuration(source) => write!(formatter, "configuration is unavailable: {source}"),
+      Self::Io {
+        action,
+        path,
+        source,
+      } => write!(formatter, "{action} {}: {source}", path.display()),
+      Self::Sqlite {
+        action,
+        path,
+        source,
+      } => write!(formatter, "{action} {}: {source}", path.display()),
+      Self::Invalid { path, detail } => write!(
+        formatter,
+        "invalid operation database {}: {detail}",
+        path.display()
+      ),
+      Self::HomeUnavailable => write!(formatter, "cannot determine the user's home directory"),
+    }
+  }
+}
+
+impl Error for OperationStoreError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      Self::Configuration(source) => Some(source),
+      Self::Io { source, .. } => Some(source),
+      Self::Sqlite { source, .. } => Some(source),
+      Self::Missing { .. } | Self::Invalid { .. } | Self::HomeUnavailable => None,
+    }
+  }
+}
+
+impl OperationStore {
+  /// Locate the current user's store without creating files.
+  pub fn for_current_user() -> Result<Self, OperationStoreError> {
+    home::home_dir()
+      .map(Self::from_home)
+      .ok_or(OperationStoreError::HomeUnavailable)
+  }
+
+  /// Locate the store under an explicitly supplied home directory.
+  pub fn from_home(home: impl AsRef<Path>) -> Self {
+    Self {
+      home: home.as_ref().to_path_buf(),
+    }
+  }
+
+  /// Explicitly create an empty store without overwriting a previous database.
+  ///
+  /// The caller must warn about possible lost history and obtain user consent.
+  /// This bootstrap does not enable operations or recovery.
+  pub fn initialise(
+    &self,
+    _confirmation: ConfirmDatabaseInitialisation,
+  ) -> Result<(), OperationStoreError> {
+    ConfigurationStore::from_home(&self.home)
+      .load()
+      .map_err(OperationStoreError::Configuration)?;
+    let path = self.path();
+    let directory = self.home.join(".chillmelon");
+    let temporary = tempfile::NamedTempFile::new_in(&directory)
+      .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
+    let temporary_path = temporary.path();
+    let mut connection =
+      Connection::open_with_flags(temporary_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
+    let transaction = connection
+      .transaction()
+      .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
+    transaction
+      .pragma_update(None, "application_id", APPLICATION_ID)
+      .and_then(|()| transaction.pragma_update(None, "user_version", SCHEMA_VERSION))
+      .and_then(|()| {
+        transaction.execute_batch(
+        "CREATE TABLE storage_identity (id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL);
+         INSERT INTO storage_identity (id, name) VALUES (1, 'ChillMelon operation storage');"
+      )
+      })
+      .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
+    transaction
+      .commit()
+      .map_err(|source| sqlite_error("cannot commit operation database", &path, source))?;
+    connection
+      .close()
+      .map_err(|(_, source)| sqlite_error("cannot close operation database", &path, source))?;
+    temporary
+      .as_file()
+      .sync_all()
+      .map_err(|source| io_error("cannot synchronise operation database", &path, source))?;
+    temporary
+      .persist_noclobber(&path)
+      .map_err(|error| io_error("cannot create operation database", &path, error.error))?;
+    Ok(())
+  }
+
+  /// Validate the database without creating or migrating it.
+  pub fn validate(&self) -> Result<(), OperationStoreError> {
+    let path = self.path();
+    fs::metadata(&path).map_err(|source| {
+      if source.kind() == io::ErrorKind::NotFound {
+        OperationStoreError::Missing { path: path.clone() }
+      } else {
+        io_error("cannot inspect operation database", &path, source)
+      }
+    })?;
+    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+      .map_err(|source| sqlite_error("cannot read operation database", &path, source))?;
+    let application_id: i32 = connection
+      .pragma_query_value(None, "application_id", |row| row.get(0))
+      .map_err(|source| sqlite_error("cannot read database identity", &path, source))?;
+    if application_id != APPLICATION_ID {
+      return Err(invalid(&path, "unrecognised database identity"));
+    }
+    let version: i32 = connection
+      .pragma_query_value(None, "user_version", |row| row.get(0))
+      .map_err(|source| sqlite_error("cannot read database version", &path, source))?;
+    if version != SCHEMA_VERSION {
+      return Err(invalid(
+        &path,
+        &format!("unsupported database version {version}"),
+      ));
+    }
+    let identity: String = connection
+      .query_row(
+        "SELECT name FROM storage_identity WHERE id = 1",
+        [],
+        |row| row.get(0),
+      )
+      .map_err(|source| sqlite_error("cannot read database schema", &path, source))?;
+    if identity != STORE_IDENTITY {
+      return Err(invalid(&path, "unrecognised schema identity"));
+    }
+    let integrity: String = connection
+      .pragma_query_value(None, "integrity_check", |row| row.get(0))
+      .map_err(|source| sqlite_error("cannot check database integrity", &path, source))?;
+    if integrity != "ok" {
+      return Err(invalid(
+        &path,
+        &format!("integrity check failed: {integrity}"),
+      ));
+    }
+    Ok(())
+  }
+
+  fn path(&self) -> PathBuf {
+    self.home.join(".chillmelon").join("operations.sqlite3")
+  }
+}
+
+fn io_error(action: &'static str, path: &Path, source: io::Error) -> OperationStoreError {
+  OperationStoreError::Io {
+    action,
+    path: path.to_path_buf(),
+    source,
+  }
+}
+
+fn sqlite_error(action: &'static str, path: &Path, source: rusqlite::Error) -> OperationStoreError {
+  OperationStoreError::Sqlite {
+    action,
+    path: path.to_path_buf(),
+    source,
+  }
+}
+
+fn invalid(path: &Path, detail: &str) -> OperationStoreError {
+  OperationStoreError::Invalid {
+    path: path.to_path_buf(),
+    detail: detail.to_owned(),
+  }
+}
