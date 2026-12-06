@@ -5,9 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod configuration;
+mod configuration_store;
 mod steam;
 
 pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
+pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
 pub use steam::{
   SteamDiscovery, SteamDiscoveryIssue, discover_steam_installations,
   discover_steam_installations_from,
