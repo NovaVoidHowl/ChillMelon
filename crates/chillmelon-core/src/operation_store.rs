@@ -131,13 +131,17 @@ impl OperationStore {
     &self,
     _confirmation: ConfirmDatabaseInitialisation,
   ) -> Result<(), OperationStoreError> {
-    let directory = self.home.join(".chillmelon");
+    let home = self.absolute_home()?;
+    let directory = home.join(".chillmelon");
     #[cfg(target_os = "linux")]
     check_initialisation_directory(&directory)?;
-    ConfigurationStore::from_home(&self.home)
+    #[cfg(windows)]
+    let _path_guard = crate::windows_storage_path::hold_storage_ancestors(&directory)
+      .map_err(|source| io_error("cannot protect operation storage path", &directory, source))?;
+    ConfigurationStore::from_home(&home)
       .load()
       .map_err(OperationStoreError::Configuration)?;
-    let path = self.path();
+    let path = directory.join("operations.sqlite3");
     refuse_existing_sidecars(&path)?;
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
@@ -176,7 +180,8 @@ impl OperationStore {
 
   /// Validate the database without creating or migrating it.
   pub fn validate(&self) -> Result<(), OperationStoreError> {
-    let path = self.path();
+    let directory = self.absolute_home()?.join(".chillmelon");
+    let path = directory.join("operations.sqlite3");
     let metadata = fs::symlink_metadata(&path).map_err(|source| {
       if source.kind() == io::ErrorKind::NotFound {
         OperationStoreError::Missing { path: path.clone() }
@@ -184,9 +189,12 @@ impl OperationStore {
         io_error("cannot inspect operation database", &path, source)
       }
     })?;
+    #[cfg(windows)]
+    let _path_guard = crate::windows_storage_path::hold_storage_ancestors(&directory)
+      .map_err(|source| io_error("cannot protect operation storage path", &directory, source))?;
     #[cfg(target_os = "linux")]
     {
-      check_initialisation_directory(&self.home.join(".chillmelon"))?;
+      check_initialisation_directory(&directory)?;
       check_private_file(&path, &metadata, rustix::process::geteuid().as_raw())?;
       check_existing_sidecars(&path)?;
     }
@@ -234,8 +242,9 @@ impl OperationStore {
     Ok(())
   }
 
-  fn path(&self) -> PathBuf {
-    self.home.join(".chillmelon").join("operations.sqlite3")
+  fn absolute_home(&self) -> Result<PathBuf, OperationStoreError> {
+    std::path::absolute(&self.home)
+      .map_err(|source| io_error("cannot resolve home directory", &self.home, source))
   }
 }
 
@@ -296,9 +305,83 @@ fn check_private_file(
 
 #[cfg(target_os = "linux")]
 fn check_initialisation_directory(path: &Path) -> Result<(), OperationStoreError> {
-  let metadata = fs::symlink_metadata(path)
-    .map_err(|source| io_error("cannot inspect operation storage directory", path, source))?;
-  check_directory_metadata(path, &metadata, rustix::process::geteuid().as_raw())
+  use std::path::Component;
+
+  use rustix::fs::{Mode, OFlags, openat};
+
+  let effective_uid = rustix::process::geteuid().as_raw();
+  let mut current = fs::File::open("/")
+    .map_err(|source| io_error("cannot open filesystem root", Path::new("/"), source))?;
+  let mut current_path = PathBuf::from("/");
+  let root = current
+    .metadata()
+    .map_err(|source| io_error("cannot inspect storage ancestor", &current_path, source))?;
+  check_ancestor_metadata(&current_path, &root, effective_uid)?;
+  let mut components = path.components().peekable();
+  if components.next() != Some(Component::RootDir) {
+    return Err(insecure(path, "storage path must be absolute"));
+  }
+  while let Some(component) = components.next() {
+    let Component::Normal(name) = component else {
+      return Err(insecure(
+        path,
+        "storage path must not contain parent traversal",
+      ));
+    };
+    current_path.push(name);
+    let descriptor = openat(
+      &current,
+      name,
+      OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+      Mode::empty(),
+    )
+    .map_err(|source| {
+      io_error(
+        "cannot open storage path component",
+        &current_path,
+        source.into(),
+      )
+    })?;
+    current = fs::File::from(descriptor);
+    let metadata = current.metadata().map_err(|source| {
+      io_error(
+        "cannot inspect storage path component",
+        &current_path,
+        source,
+      )
+    })?;
+    if components.peek().is_none() {
+      check_directory_metadata(&current_path, &metadata, effective_uid)?;
+    } else {
+      check_ancestor_metadata(&current_path, &metadata, effective_uid)?;
+    }
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn check_ancestor_metadata(
+  path: &Path,
+  metadata: &fs::Metadata,
+  effective_uid: u32,
+) -> Result<(), OperationStoreError> {
+  use std::os::unix::fs::MetadataExt;
+
+  if !metadata.file_type().is_dir() {
+    return Err(insecure(path, "storage ancestor is not a real directory"));
+  }
+  if metadata.uid() != effective_uid && metadata.uid() != 0 {
+    return Err(insecure(path, "storage ancestor has an untrusted owner"));
+  }
+  let mode = metadata.mode();
+  // Sticky directories protect an existing child owned by the user or root from other users.
+  if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+    return Err(insecure(
+      path,
+      "storage ancestor allows other users to replace entries",
+    ));
+  }
+  Ok(())
 }
 
 #[cfg(target_os = "linux")]

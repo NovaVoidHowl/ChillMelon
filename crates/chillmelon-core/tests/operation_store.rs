@@ -147,6 +147,60 @@ fn initialisation_refuses_a_symlinked_application_directory() {
   assert!(!moved.join("operations.sqlite3").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn storage_refuses_an_ancestor_writable_by_other_users() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let parent = tempdir().unwrap();
+  let home = parent.path().join("home");
+  fs::create_dir(&home).unwrap();
+  ConfigurationStore::from_home(&home).setup().unwrap();
+  let store = OperationStore::from_home(&home);
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let database = home.join(".chillmelon/operations.sqlite3");
+  let original = fs::read(&database).unwrap();
+
+  fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o777)).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  assert!(matches!(
+    store.initialise(ConfirmDatabaseInitialisation),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  assert_eq!(fs::read(&database).unwrap(), original);
+
+  fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+  store.validate().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn storage_refuses_symlinked_home_ancestors() {
+  use std::os::unix::fs::symlink;
+
+  let parent = tempdir().unwrap();
+  let home = parent.path().join("home");
+  fs::create_dir(&home).unwrap();
+  ConfigurationStore::from_home(&home).setup().unwrap();
+  let store = OperationStore::from_home(&home);
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let alias = parent.path().join("alias");
+  symlink(&home, &alias).unwrap();
+  let aliased_store = OperationStore::from_home(&alias);
+  assert!(matches!(
+    aliased_store.validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  assert!(matches!(
+    aliased_store.initialise(ConfirmDatabaseInitialisation),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  store.validate().unwrap();
+}
+
 #[test]
 fn initialisation_preserves_orphaned_sqlite_sidecars() {
   let home = tempdir().unwrap();
