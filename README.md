@@ -51,7 +51,8 @@ The current plan includes:
   behaviour and safety rules.
 
 These are goals, not released features. The initial core can discover and validate Steam installations, but does not
-yet provide installation selection.
+yet provide installation selection. It can also read and validate an explicitly supplied version 1 YAML configuration,
+but does not create, save or coordinate configuration files yet.
 
 ## Project Status
 
@@ -70,6 +71,12 @@ discovery and checks for the expected game executable and data directory; it doe
 or completeness. Discovery reports individual scan errors alongside valid results. Discovery has been checked against
 one real Linux Steam installation; other layouts and Windows still need real-installation validation. On Linux, the
 Steam locator may omit inaccessible candidate Steam roots.
+
+The configuration reader checks installation UUIDs, trimmed case-folded names and the selected installation. It reports
+unsupported or unrecognised configuration without changing the file. It does not create the `.chillmelon` directory
+or implement setup, configuration locking, SQLite operation storage, archives or recovery yet. The YAML parser provides
+structured parsing errors, UUID parsing validates identifiers, and ICU provides full Unicode case folding; these
+dependencies support the configuration requirements rather than reimplementing those formats and rules.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
