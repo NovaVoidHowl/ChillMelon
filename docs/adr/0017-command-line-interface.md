@@ -71,6 +71,8 @@ status; subsequent inspection must expose its durable recovery state.
 
 ## Consequences
 
+- [ADR 0021](0021-configuration-and-operation-storage.md) selects YAML configuration and SQLite operation storage;
+  saved GUI selection does not change the explicit CLI target requirement.
 - Design and test the shared per-user plan and operation storage, permissions, expiry, cleanup and cross-process
   coordination. Retain recovery records independently of ordinary plan and result cleanup.
 - Specify the final command syntax, action parameters, JSON schemas, stable error codes and precedence for other
