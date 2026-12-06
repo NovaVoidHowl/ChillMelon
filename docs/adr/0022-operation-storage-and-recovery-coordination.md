@@ -40,8 +40,10 @@ also require trusted ownership, restricted DACLs, ordinary files and no addition
 entries are rejected conservatively. A separate confirmation-bearing API can replace the existing directory DACL;
 the caller must warn that inherited permissions on existing children may change, and that failures may leave partial
 changes. Existing files are checked separately because inheritance propagation is not guaranteed. Windows CI has
-exercised these checks. A separate-user effective-access CI experiment will test access to the directory and SQLite
-files; its result and review of the Windows security code remain outstanding.
+exercised these checks. A separate-user effective-access experiment passed on a GitHub-hosted Windows runner,
+including positive controls and checks of the database and live SQLite sidecars. A local security review found no
+vulnerabilities but identified reparse-point, path-replacement and impersonation test gaps; added tests for those
+cases still require Windows CI validation.
 
 If existing directory permissions need tightening, explain the impact on existing files and require explicit user
 consent before changing them. If consent is not given or access controls cannot be established and verified, stop and
