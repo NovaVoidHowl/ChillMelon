@@ -18,6 +18,10 @@ const STORE_IDENTITY: &str = "ChillMelon operation storage";
 /// Creating a database does not resolve any interrupted operations.
 pub struct ConfirmDatabaseInitialisation;
 
+/// Confirms the user was warned that changing directory permissions may affect existing files.
+#[cfg(windows)]
+pub struct ConfirmDirectoryPermissionChange;
+
 /// Initial database lifecycle only; operation and recovery records are not yet implemented.
 pub struct OperationStore {
   home: PathBuf,
@@ -123,6 +127,21 @@ impl OperationStore {
     }
   }
 
+  /// Restrict the existing application directory after explicit user consent.
+  ///
+  /// Inherited permissions on existing children may change. A failure can leave
+  /// some permissions changed; callers must report it and must not retry silently.
+  #[cfg(windows)]
+  pub fn protect_directory(
+    &self,
+    _confirmation: ConfirmDirectoryPermissionChange,
+  ) -> Result<(), OperationStoreError> {
+    let directory = self.absolute_home()?.join(".chillmelon");
+    let _guard = crate::windows_storage_path::hold_storage_ancestors(&directory)
+      .map_err(|source| io_error("cannot protect operation storage path", &directory, source))?;
+    crate::windows_storage_acl::protect_directory(&directory)
+  }
+
   /// Explicitly create an empty store without overwriting a previous database.
   ///
   /// The caller must warn about possible lost history and obtain user consent.
@@ -138,6 +157,8 @@ impl OperationStore {
     #[cfg(windows)]
     let _path_guard = crate::windows_storage_path::hold_storage_ancestors(&directory)
       .map_err(|source| io_error("cannot protect operation storage path", &directory, source))?;
+    #[cfg(windows)]
+    crate::windows_storage_acl::check_directory(&directory)?;
     ConfigurationStore::from_home(&home)
       .load()
       .map_err(OperationStoreError::Configuration)?;
@@ -146,6 +167,8 @@ impl OperationStore {
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
     let temporary_path = temporary.path();
+    #[cfg(windows)]
+    crate::windows_storage_acl::check_open_file(temporary.as_file(), temporary_path)?;
     let mut connection =
       Connection::open_with_flags(temporary_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|source| sqlite_error("cannot initialise operation database", &path, source))?;
@@ -192,6 +215,20 @@ impl OperationStore {
     #[cfg(windows)]
     let _path_guard = crate::windows_storage_path::hold_storage_ancestors(&directory)
       .map_err(|source| io_error("cannot protect operation storage path", &directory, source))?;
+    #[cfg(windows)]
+    let _file_guards = {
+      crate::windows_storage_acl::check_directory(&directory)?;
+      let mut files = vec![crate::windows_storage_acl::open_checked_file(&path)?];
+      for sidecar in sidecar_paths(&path) {
+        match crate::windows_storage_acl::open_checked_file(&sidecar) {
+          Ok(file) => files.push(file),
+          Err(OperationStoreError::Io { source, .. })
+            if source.kind() == io::ErrorKind::NotFound => {}
+          Err(error) => return Err(error),
+        }
+      }
+      files
+    };
     #[cfg(target_os = "linux")]
     {
       check_initialisation_directory(&directory)?;

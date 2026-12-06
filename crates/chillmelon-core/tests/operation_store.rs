@@ -8,6 +8,158 @@ use chillmelon_core::{
 use rusqlite::Connection;
 use tempfile::tempdir;
 
+fn setup_home(home: &std::path::Path) {
+  ConfigurationStore::from_home(home).setup().unwrap();
+  #[cfg(windows)]
+  OperationStore::from_home(home)
+    .protect_directory(chillmelon_core::ConfirmDirectoryPermissionChange)
+    .unwrap();
+}
+
+#[cfg(windows)]
+fn grant_everyone(path: &std::path::Path, rights: &str) {
+  let status = Command::new("icacls")
+    .arg(path)
+    .arg("/grant")
+    .arg(format!("*S-1-1-0:{rights}"))
+    .status()
+    .unwrap();
+  assert!(status.success(), "icacls failed: {status}");
+}
+
+#[cfg(windows)]
+#[test]
+fn unsafe_windows_acl_requires_explicit_permission_change() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let directory = home.path().join(".chillmelon");
+  let configuration = fs::read(directory.join("config.yaml")).unwrap();
+  grant_everyone(&directory, "(OI)(CI)F");
+  let store = OperationStore::from_home(home.path());
+  assert!(matches!(
+    store.initialise(ConfirmDatabaseInitialisation),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  assert!(!directory.join("operations.sqlite3").exists());
+  assert_eq!(
+    fs::read(directory.join("config.yaml")).unwrap(),
+    configuration
+  );
+
+  store
+    .protect_directory(chillmelon_core::ConfirmDirectoryPermissionChange)
+    .unwrap();
+  assert_eq!(
+    fs::read(directory.join("config.yaml")).unwrap(),
+    configuration
+  );
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  store.validate().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rejects_inheriting_directory_without_changing_existing_database() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let directory = home.path().join(".chillmelon");
+  let path = directory.join("operations.sqlite3");
+  let original = fs::read(&path).unwrap();
+  let status = Command::new("icacls")
+    .arg(&directory)
+    .arg("/inheritance:e")
+    .status()
+    .unwrap();
+  assert!(status.success(), "icacls failed: {status}");
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_validation_rejects_broad_database_and_sidecar_permissions() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  let original = fs::read(&path).unwrap();
+  grant_everyone(&path, "R");
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { path: rejected, .. }) if rejected == path
+  ));
+  assert_eq!(fs::read(&path).unwrap(), original);
+  let status = Command::new("icacls")
+    .arg(&path)
+    .args(["/remove:g", "*S-1-1-0"])
+    .status()
+    .unwrap();
+  assert!(status.success(), "icacls failed: {status}");
+  let db = Connection::open(&path).unwrap();
+  db.pragma_update(None, "journal_mode", "WAL").unwrap();
+  db.execute_batch("BEGIN IMMEDIATE; UPDATE storage_identity SET name = name;")
+    .unwrap();
+  store.validate().unwrap();
+  for suffix in ["-wal", "-shm"] {
+    let sidecar = path.with_file_name(format!("operations.sqlite3{suffix}"));
+    grant_everyone(&sidecar, "R");
+    assert!(matches!(
+      store.validate(),
+      Err(OperationStoreError::InsecureStorage { path, .. }) if path == sidecar
+    ));
+    let status = Command::new("icacls")
+      .arg(&sidecar)
+      .args(["/remove:g", "*S-1-1-0"])
+      .status()
+      .unwrap();
+    assert!(status.success(), "icacls failed: {status}");
+  }
+  db.execute_batch("ROLLBACK;").unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_validation_rejects_hard_linked_database() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  fs::hard_link(&path, home.path().join("another-link")).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { path: rejected, .. }) if rejected == path
+  ));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_validation_rejects_broad_rollback_journal_permissions() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  let db = Connection::open(&path).unwrap();
+  db.execute_batch("BEGIN IMMEDIATE; UPDATE storage_identity SET name = 'temporary';")
+    .unwrap();
+  let journal = path.with_file_name("operations.sqlite3-journal");
+  assert!(journal.exists());
+  grant_everyone(&journal, "R");
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::InsecureStorage { path, .. }) if path == journal
+  ));
+  db.execute_batch("ROLLBACK;").unwrap();
+  store.validate().unwrap();
+}
+
 #[test]
 fn missing_store_never_creates_anything_implicitly() {
   let home = tempdir().unwrap();
@@ -24,7 +176,7 @@ fn missing_store_never_creates_anything_implicitly() {
 #[test]
 fn explicit_initialisation_requires_configuration_and_never_replaces_database() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let store = OperationStore::from_home(home.path());
   assert!(matches!(
     store.validate(),
@@ -41,7 +193,7 @@ fn explicit_initialisation_requires_configuration_and_never_replaces_database() 
 #[test]
 fn unrecognised_and_newer_databases_are_reported_without_replacement() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let store = OperationStore::from_home(home.path());
   let path = home.path().join(".chillmelon/operations.sqlite3");
   fs::write(&path, b"not a database").unwrap();
@@ -67,7 +219,7 @@ fn unrecognised_and_newer_databases_are_reported_without_replacement() {
 #[test]
 fn malformed_configuration_prevents_database_initialisation() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   fs::write(home.path().join(".chillmelon/config.yaml"), "version: [\n").unwrap();
   let store = OperationStore::from_home(home.path());
   assert!(matches!(
@@ -82,7 +234,7 @@ fn malformed_configuration_prevents_database_initialisation() {
 fn initial_database_is_not_accessible_to_other_users() {
   use std::os::unix::fs::PermissionsExt;
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   OperationStore::from_home(home.path())
     .initialise(ConfirmDatabaseInitialisation)
     .unwrap();
@@ -99,7 +251,7 @@ fn initialisation_refuses_a_directory_accessible_to_other_users() {
   use std::os::unix::fs::PermissionsExt;
 
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let directory = home.path().join(".chillmelon");
   let config = fs::read(directory.join("config.yaml")).unwrap();
   for mode in [0o750, 0o701, 0o777, 0o500] {
@@ -135,7 +287,7 @@ fn initialisation_refuses_a_symlinked_application_directory() {
   use std::os::unix::fs::symlink;
 
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let directory = home.path().join(".chillmelon");
   let moved = home.path().join("moved");
   fs::rename(&directory, &moved).unwrap();
@@ -155,7 +307,7 @@ fn storage_refuses_an_ancestor_writable_by_other_users() {
   let parent = tempdir().unwrap();
   let home = parent.path().join("home");
   fs::create_dir(&home).unwrap();
-  ConfigurationStore::from_home(&home).setup().unwrap();
+  setup_home(&home);
   let store = OperationStore::from_home(&home);
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
   let database = home.join(".chillmelon/operations.sqlite3");
@@ -184,7 +336,7 @@ fn storage_refuses_symlinked_home_ancestors() {
   let parent = tempdir().unwrap();
   let home = parent.path().join("home");
   fs::create_dir(&home).unwrap();
-  ConfigurationStore::from_home(&home).setup().unwrap();
+  setup_home(&home);
   let store = OperationStore::from_home(&home);
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
   let alias = parent.path().join("alias");
@@ -204,7 +356,7 @@ fn storage_refuses_symlinked_home_ancestors() {
 #[test]
 fn initialisation_preserves_orphaned_sqlite_sidecars() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let directory = home.path().join(".chillmelon");
   let store = OperationStore::from_home(home.path());
   for suffix in ["-journal", "-wal", "-shm"] {
@@ -226,7 +378,7 @@ fn validation_refuses_unprotected_or_linked_database_and_sidecars() {
   use std::os::unix::fs::{PermissionsExt, symlink};
 
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let store = OperationStore::from_home(home.path());
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
   let directory = home.path().join(".chillmelon");
@@ -287,7 +439,7 @@ fn validation_refuses_unprotected_or_linked_database_and_sidecars() {
 #[test]
 fn validation_accepts_protected_active_wal_sidecars() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let store = OperationStore::from_home(home.path());
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
   let database = home.path().join(".chillmelon/operations.sqlite3");
@@ -302,7 +454,7 @@ fn validation_accepts_protected_active_wal_sidecars() {
 #[test]
 fn concurrent_initialisation_has_exactly_one_winner() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let mut threads = Vec::new();
   for _ in 0..4 {
     let home = home.path().to_path_buf();
@@ -339,7 +491,7 @@ fn worker_initialise_database() {
 #[test]
 fn concurrent_process_initialisation_has_exactly_one_winner() {
   let home = tempdir().unwrap();
-  ConfigurationStore::from_home(home.path()).setup().unwrap();
+  setup_home(home.path());
   let mut children = Vec::new();
   for _ in 0..4 {
     children.push(
