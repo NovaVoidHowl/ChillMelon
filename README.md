@@ -79,10 +79,14 @@ or unrecognised configuration is reported rather than overwritten.
 
 The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
 Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
-the change check cannot eliminate every race. The core does not yet implement SQLite operation storage, archives or
-recovery. The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable
-identifiers, ICU handles Unicode case folding, and the home-directory and temporary-file libraries support
-cross-platform storage.
+the change check cannot eliminate every race. The core can explicitly initialise and validate an empty SQLite
+database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
+recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
+confirmation; creating one does not resolve interrupted work.
+
+The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
+ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
+bundled SQLite provides the database engine.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
