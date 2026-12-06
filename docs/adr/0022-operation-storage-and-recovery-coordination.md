@@ -32,7 +32,7 @@ As an initial Linux safeguard, empty-database setup requires the application dir
 owned by the effective user with mode `0700`. Refuse unsafe existing directories rather than silently changing their
 permissions. Linux validation checks the database and existing sidecars for restricted permissions, ownership and
 links. Initialisation refuses existing SQLite sidecars on either platform, preserving them for review. These
-preliminary checks do not secure sidecars created after inspection and are not sufficient to permit sensitive records.
+checks alone are not sufficient to permit sensitive records.
 
 On Windows, setup and validation require a protected directory DACL granting access only to the effective user,
 SYSTEM and Administrators, including inheritable full control for the user. Database and existing sidecar checks
@@ -43,7 +43,7 @@ changes. Existing files are checked separately because inheritance propagation i
 exercised these checks. A separate-user effective-access experiment passed on a GitHub-hosted Windows runner,
 including positive controls and checks of the database and live SQLite sidecars. A local security review found no
 vulnerabilities but identified reparse-point, path-replacement and impersonation test gaps; added tests for those
-cases still require Windows CI validation.
+cases passed in subsequent Windows CI.
 
 If existing directory permissions need tightening, explain the impact on existing files and require explicit user
 consent before changing them. If consent is not given or access controls cannot be established and verified, stop and
@@ -55,6 +55,18 @@ through directory-relative no-follow handles and require trusted ownership and p
 replacement. Sticky writable ancestors are acceptable only when their next existing component has a trusted owner.
 On Windows, hold directory handles that deny delete sharing through database access and reject reparse points. These
 guards do not protect future unimplemented workflows.
+
+The empty-database bootstrap uses a private guarded SQLite connection. Before opening it for writing, check existing
+sidecars and refuse them rather than allowing automatic recovery. Keep the Windows directory and database handles
+until SQLite has closed, and set and verify SQLite's `temp_store=MEMORY`. The bootstrap checks its live sidecars before
+committing. SQLite's bundled Unix VFS derives journal, WAL and shared-memory permissions from the database, while its
+Windows VFS relies on the protected directory's inherited ACLs. Tests exercise live rollback journals and WAL sidecars;
+the new Windows guard tests still require a Windows CI run.
+
+This is not a general write or recovery API. In particular, future writes to existing databases require validated
+identity, explicit handling of possible hot journals and other recovery data, restricted SQL and settings, and
+durability and crash-recovery tests. The temporary-store setting alone does not secure every SQLite file or arbitrary
+SQL. Do not enable sensitive operation or recovery records until the complete lifecycle is designed and verified.
 
 ### Plans, operations and liveness
 
