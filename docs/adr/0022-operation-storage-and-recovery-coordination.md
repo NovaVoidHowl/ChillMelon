@@ -80,7 +80,8 @@ This is not a general write or recovery API. Future writes require restricted SQ
 external clients or an explicit exclusion policy, explicit recovery handling, and durability and crash-recovery tests.
 The temporary-store setting alone does not secure every SQLite file or arbitrary SQL. Do not enable sensitive
 operation or recovery records until the complete lifecycle is designed and verified. The new writable-open and lock
-tests still require Windows CI.
+tests passed in Windows CI. An extension of the separate-user experiment to check access to the lock file still
+requires Windows CI.
 
 ### Plans, operations and liveness
 
