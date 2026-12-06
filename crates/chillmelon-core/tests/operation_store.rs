@@ -217,6 +217,131 @@ fn unrecognised_and_newer_databases_are_reported_without_replacement() {
 }
 
 #[test]
+fn writable_check_rejects_unrecognised_and_newer_databases() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  assert!(matches!(
+    store.check_writable(),
+    Err(OperationStoreError::Missing { .. })
+  ));
+  fs::write(&path, b"not a database").unwrap();
+  let original = fs::read(&path).unwrap();
+  assert!(store.check_writable().is_err());
+  assert_eq!(fs::read(&path).unwrap(), original);
+  fs::remove_file(&path).unwrap();
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let db = Connection::open(&path).unwrap();
+  db.pragma_update(None, "user_version", 99).unwrap();
+  drop(db);
+  let original = fs::read(&path).unwrap();
+  assert!(store.check_writable().is_err());
+  assert_eq!(fs::read(&path).unwrap(), original);
+  let db = Connection::open(&path).unwrap();
+  db.pragma_update(None, "user_version", 1).unwrap();
+  db.pragma_update(None, "application_id", 0).unwrap();
+  drop(db);
+  let original = fs::read(&path).unwrap();
+  assert!(matches!(
+    store.check_writable(),
+    Err(OperationStoreError::Invalid { .. })
+  ));
+  assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn writable_check_preserves_existing_sidecars_and_refuses_wal_mode() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  store.check_writable().unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  let original = fs::read(&path).unwrap();
+  for suffix in ["-journal", "-wal", "-shm"] {
+    let sidecar = path.with_file_name(format!("operations.sqlite3{suffix}"));
+    fs::write(&sidecar, b"preserve").unwrap();
+    assert!(matches!(
+      store.check_writable(),
+      Err(OperationStoreError::SidecarPresent { path }) if path == sidecar
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::remove_file(sidecar).unwrap();
+  }
+  let db = Connection::open(&path).unwrap();
+  let mode: String = db
+    .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+    .unwrap();
+  assert_eq!(mode.to_ascii_lowercase(), "wal");
+  drop(db);
+  let original = fs::read(&path).unwrap();
+  assert!(store.check_writable().is_err());
+  assert_eq!(fs::read(&path).unwrap(), original);
+  for suffix in ["-journal", "-wal", "-shm"] {
+    assert!(
+      !path
+        .with_file_name(format!("operations.sqlite3{suffix}"))
+        .exists()
+    );
+  }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writable_check_rejects_an_unsafe_storage_lock() {
+  use std::os::unix::fs::{PermissionsExt, symlink};
+
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let directory = home.path().join(".chillmelon");
+  let lock = directory.join("operations.lock");
+  let database = directory.join("operations.sqlite3");
+  let original = fs::read(&database).unwrap();
+  fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+  assert!(matches!(
+    store.check_writable(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  fs::remove_file(&lock).unwrap();
+  let target = directory.join("lock-target");
+  fs::write(&target, b"preserve").unwrap();
+  symlink(&target, &lock).unwrap();
+  assert!(store.check_writable().is_err());
+  assert_eq!(fs::read(&target).unwrap(), b"preserve");
+  fs::remove_file(&lock).unwrap();
+  fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+  fs::hard_link(&target, &lock).unwrap();
+  assert!(matches!(
+    store.check_writable(),
+    Err(OperationStoreError::InsecureStorage { .. })
+  ));
+  assert_eq!(fs::read(&target).unwrap(), b"preserve");
+  assert_eq!(fs::read(&database).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn writable_check_rejects_a_broad_storage_lock_acl() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let lock = home.path().join(".chillmelon/operations.lock");
+  let database = home.path().join(".chillmelon/operations.sqlite3");
+  let original = fs::read(&database).unwrap();
+  grant_everyone(&lock, "R");
+  assert!(matches!(
+    store.check_writable(),
+    Err(OperationStoreError::InsecureStorage { path, .. }) if path == lock
+  ));
+  assert_eq!(fs::read(database).unwrap(), original);
+}
+
+#[test]
 fn malformed_configuration_prevents_database_initialisation() {
   let home = tempdir().unwrap();
   setup_home(home.path());

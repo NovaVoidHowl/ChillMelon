@@ -95,14 +95,20 @@ database and existing sidecar ACLs. Tightening an existing directory is a separa
 can affect permissions on existing children and can partially succeed on failure.
 
 The empty-database bootstrap uses a guarded connection, restricts SQLite temporary storage to memory, and checks its
-live sidecars before committing. This is not yet a general write or recovery API: existing database identity, hot
-journals, allowed SQL, durability and crash recovery need further work. Sensitive operation and recovery records remain
+live sidecars before committing. Database initialisation, validation and the writable-open check use a persistent
+operating-system lock file to coordinate ChillMelon processes. Stop external SQLite clients before accessing the
+database, as they do not honour this lock.
+
+The writable-open check refuses existing SQLite sidecars and WAL-mode databases, preserving possible recovery data. It
+checks the database identity and integrity before opening it for writing, then closes the connection and releases the
+lock. A successful check does not authorise a later write. This is not yet a general write or recovery API: recovery
+handling, allowed SQL, durability and crash recovery need further work. Sensitive operation and recovery records remain
 disabled until their protection is established and tested on both platforms.
 
 A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
 access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
 Windows runner. Impersonation, junction and concurrent-replacement tests also passed in subsequent Windows CI. The
-new guarded-connection tests still require a Windows CI run.
+guarded-connection tests passed in Windows CI; the new writable-open and lock tests still require a Windows CI run.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
