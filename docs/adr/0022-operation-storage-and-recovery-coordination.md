@@ -39,8 +39,9 @@ SYSTEM and Administrators, including inheritable full control for the user. Data
 also require trusted ownership, restricted DACLs, ordinary files and no additional hard links. Unsupported ACL
 entries are rejected conservatively. A separate confirmation-bearing API can replace the existing directory DACL;
 the caller must warn that inherited permissions on existing children may change, and that failures may leave partial
-changes. Existing files are checked separately because inheritance propagation is not guaranteed. Windows runtime
-and effective-access validation of these production checks remains outstanding.
+changes. Existing files are checked separately because inheritance propagation is not guaranteed. Windows CI has
+exercised these checks. A separate-user effective-access CI experiment will test access to the directory and SQLite
+files; its result and review of the Windows security code remain outstanding.
 
 If existing directory permissions need tightening, explain the impact on existing files and require explicit user
 consent before changing them. If consent is not given or access controls cannot be established and verified, stop and
