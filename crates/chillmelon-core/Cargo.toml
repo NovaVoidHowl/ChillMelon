@@ -6,3 +6,6 @@ publish = false
 
 [dev-dependencies]
 tempfile = "3"
+
+[dependencies]
+steamlocate = "2.1.1"

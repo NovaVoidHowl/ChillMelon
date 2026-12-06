@@ -4,6 +4,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod steam;
+
+pub use steam::{
+  SteamDiscovery, SteamDiscoveryIssue, discover_steam_installations,
+  discover_steam_installations_from,
+};
+
 /// An error encountered while checking a possible ChilloutVR installation.
 #[derive(Debug)]
 pub enum GameDirectoryError {

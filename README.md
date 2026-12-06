@@ -50,8 +50,8 @@ The current plan includes:
 - Providing a desktop GUI, a CLI for automation and a separately started local service API, all using shared core
   behaviour and safety rules.
 
-These are goals, not released features. The initial core can validate the expected game directory entries, but does not
-yet discover or select installations.
+These are goals, not released features. The initial core can discover and validate Steam installations, but does not
+yet provide installation selection.
 
 ## Project Status
 
@@ -65,8 +65,10 @@ the current direction and remaining open questions; they are not user or install
 ## Architecture and Distribution
 
 The planned application uses Rust and [Iced](https://iced.rs/) for its desktop interface. A shared core is intended to
-serve separate GUI and CLI executables and a headless local service. The initial core only provides read-only checks
-for the expected game executable and data directory; it does not verify game file authenticity or completeness.
+serve separate GUI and CLI executables and a headless local service. The initial core provides read-only Steam
+discovery and checks for the expected game executable and data directory; it does not verify game file authenticity
+or completeness. Discovery reports individual scan errors alongside valid results. Real Steam layouts have not yet
+been validated on the target platforms. On Linux, the Steam locator may omit inaccessible candidate Steam roots.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
