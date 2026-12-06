@@ -67,8 +67,9 @@ the current direction and remaining open questions; they are not user or install
 The planned application uses Rust and [Iced](https://iced.rs/) for its desktop interface. A shared core is intended to
 serve separate GUI and CLI executables and a headless local service. The initial core provides read-only Steam
 discovery and checks for the expected game executable and data directory; it does not verify game file authenticity
-or completeness. Discovery reports individual scan errors alongside valid results. Real Steam layouts have not yet
-been validated on the target platforms. On Linux, the Steam locator may omit inaccessible candidate Steam roots.
+or completeness. Discovery reports individual scan errors alongside valid results. Discovery has been checked against
+one real Linux Steam installation; other layouts and Windows still need real-installation validation. On Linux, the
+Steam locator may omit inaccessible candidate Steam roots.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
