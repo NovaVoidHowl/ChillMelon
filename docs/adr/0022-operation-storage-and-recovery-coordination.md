@@ -28,6 +28,11 @@ Before storing sensitive paths or records, establish and verify appropriate perm
 database, its directory and SQLite sidecars on each platform. A hidden directory is not sufficient access control.
 Do not silently proceed if the required protection cannot be established.
 
+As an initial Linux safeguard, empty-database setup requires the application directory itself to be a real directory
+owned by the effective user with mode `0700`. Refuse unsafe existing directories rather than silently changing their
+permissions. This preliminary path check does not eliminate replacement races or establish sidecar security; it is
+not sufficient to permit sensitive records. Windows access-control handling remains to be implemented and verified.
+
 ### Plans, operations and liveness
 
 Store immutable approved-plan contents and their target installation UUID. Revalidate the installation, path, plan
