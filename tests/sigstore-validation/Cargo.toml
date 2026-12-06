@@ -1,0 +1,16 @@
+[package]
+name = "sigstore-validation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+base64 = "0.22"
+jiff = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde_json = "1"
+sigstore-trust-root = { version = "=0.18.0", default-features = false, features = ["tuf", "rustls"] }
+sigstore-types = "=0.18.0"
+sigstore-verify = "=0.18.0"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
