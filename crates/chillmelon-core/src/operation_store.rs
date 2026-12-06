@@ -1,8 +1,9 @@
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -11,6 +12,7 @@ use crate::{ConfigurationStore, ConfigurationStoreError};
 const APPLICATION_ID: i32 = 0x4348_4d4c;
 const SCHEMA_VERSION: i32 = 1;
 const STORE_IDENTITY: &str = "ChillMelon operation storage";
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Caller confirmation that the user was warned about possible lost history.
 ///
@@ -35,6 +37,126 @@ struct GuardedConnection {
   _path_guard: Vec<fs::File>,
   #[cfg(windows)]
   _database_guard: fs::File,
+}
+
+struct StorageLock {
+  _file: fs::File,
+  #[cfg(windows)]
+  _path_guard: Vec<fs::File>,
+}
+
+impl StorageLock {
+  fn acquire(directory: &Path) -> Result<Self, OperationStoreError> {
+    let start = Instant::now();
+    loop {
+      match try_storage_lock(directory) {
+        Err(OperationStoreError::Io { source, .. })
+          if source.kind() == io::ErrorKind::WouldBlock && start.elapsed() < LOCK_TIMEOUT =>
+        {
+          std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(OperationStoreError::Io { source, .. })
+          if source.kind() == io::ErrorKind::WouldBlock =>
+        {
+          return Err(io_error(
+            "cannot acquire operation storage lock",
+            &directory.join("operations.lock"),
+            io::Error::new(
+              io::ErrorKind::TimedOut,
+              "timed out waiting for operation storage lock",
+            ),
+          ));
+        }
+        result => return result,
+      }
+    }
+  }
+}
+
+struct WritableConnection {
+  guarded: GuardedConnection,
+  _lock: StorageLock,
+}
+
+impl WritableConnection {
+  fn close(self) -> Result<(), OperationStoreError> {
+    let Self { guarded, _lock } = self;
+    guarded.close()
+  }
+}
+
+fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError> {
+  #[cfg(target_os = "linux")]
+  check_initialisation_directory(directory)?;
+  #[cfg(windows)]
+  let _path_guard = crate::windows_storage_path::hold_storage_ancestors(directory)
+    .map_err(|source| io_error("cannot protect operation storage path", directory, source))?;
+  #[cfg(windows)]
+  crate::windows_storage_acl::check_directory(directory)?;
+  let path = directory.join("operations.lock");
+  #[cfg(target_os = "linux")]
+  let file = {
+    use rustix::fs::{Mode, OFlags, open};
+    let descriptor = open(
+      &path,
+      OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+      Mode::from_bits_truncate(0o600),
+    )
+    .map_err(|source| io_error("cannot open operation storage lock", &path, source.into()))?;
+    let file = fs::File::from(descriptor);
+    let metadata = file
+      .metadata()
+      .map_err(|source| io_error("cannot inspect operation storage lock", &path, source))?;
+    check_private_file(&path, &metadata, rustix::process::geteuid().as_raw())?;
+    file
+  };
+  #[cfg(windows)]
+  let file = {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+      FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let file = fs::OpenOptions::new()
+      .read(true)
+      .write(true)
+      .create(true)
+      .truncate(false)
+      .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+      .open(&path)
+      .map_err(|source| io_error("cannot open operation storage lock", &path, source))?;
+    let metadata = file
+      .metadata()
+      .map_err(|source| io_error("cannot inspect operation storage lock", &path, source))?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      return Err(OperationStoreError::InsecureStorage {
+        path,
+        detail: "operation storage lock is not a real file".to_owned(),
+      });
+    }
+    crate::windows_storage_acl::check_open_file(&file, &path)?;
+    file
+  };
+  #[cfg(not(any(target_os = "linux", windows)))]
+  return Err(invalid(
+    directory,
+    "operation storage locking is unsupported on this platform",
+  ));
+  #[cfg(any(target_os = "linux", windows))]
+  {
+    file.try_lock().map_err(|error| {
+      let source = match error {
+        fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+        fs::TryLockError::Error(source) => source,
+      };
+      io_error("cannot acquire operation storage lock", &path, source)
+    })?;
+    Ok(StorageLock {
+      _file: file,
+      #[cfg(windows)]
+      _path_guard,
+    })
+  }
 }
 
 impl GuardedConnection {
@@ -184,7 +306,7 @@ impl fmt::Display for OperationStoreError {
       ),
       Self::SidecarPresent { path } => write!(
         formatter,
-        "SQLite sidecar {} exists; review possible recovery data before creating a database",
+        "SQLite sidecar {} exists; review possible recovery data before writing",
         path.display()
       ),
       Self::HomeUnavailable => write!(formatter, "cannot determine the user's home directory"),
@@ -258,6 +380,7 @@ impl OperationStore {
       .load()
       .map_err(OperationStoreError::Configuration)?;
     let path = directory.join("operations.sqlite3");
+    let _lock = StorageLock::acquire(&directory)?;
     refuse_existing_sidecars(&path)?;
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
@@ -299,48 +422,150 @@ impl OperationStore {
   pub fn validate(&self) -> Result<(), OperationStoreError> {
     let directory = self.absolute_home()?.join(".chillmelon");
     let path = directory.join("operations.sqlite3");
+    require_database(&path)?;
+    let _lock = StorageLock::acquire(&directory)?;
     let guarded = GuardedConnection::open(&path, false)?;
-    let connection = &guarded.connection;
-    let application_id: i32 = connection
-      .pragma_query_value(None, "application_id", |row| row.get(0))
-      .map_err(|source| sqlite_error("cannot read database identity", &path, source))?;
-    if application_id != APPLICATION_ID {
-      return Err(invalid(&path, "unrecognised database identity"));
-    }
-    let version: i32 = connection
-      .pragma_query_value(None, "user_version", |row| row.get(0))
-      .map_err(|source| sqlite_error("cannot read database version", &path, source))?;
-    if version != SCHEMA_VERSION {
-      return Err(invalid(
-        &path,
-        &format!("unsupported database version {version}"),
-      ));
-    }
-    let identity: String = connection
-      .query_row(
-        "SELECT name FROM storage_identity WHERE id = 1",
-        [],
-        |row| row.get(0),
-      )
-      .map_err(|source| sqlite_error("cannot read database schema", &path, source))?;
-    if identity != STORE_IDENTITY {
-      return Err(invalid(&path, "unrecognised schema identity"));
-    }
-    let integrity: String = connection
-      .pragma_query_value(None, "integrity_check", |row| row.get(0))
-      .map_err(|source| sqlite_error("cannot check database integrity", &path, source))?;
-    if integrity != "ok" {
-      return Err(invalid(
-        &path,
-        &format!("integrity check failed: {integrity}"),
-      ));
-    }
-    Ok(())
+    validate_database(&guarded.connection, &path)
+  }
+
+  /// Check whether an existing database can currently be opened for writing.
+  ///
+  /// This check releases its lock before returning, so it does not authorise a
+  /// later write. Operation and recovery records are not yet implemented.
+  pub fn check_writable(&self) -> Result<(), OperationStoreError> {
+    let path = self.absolute_home()?.join(".chillmelon/operations.sqlite3");
+    open_existing_writable(&path)?.close()
   }
 
   fn absolute_home(&self) -> Result<PathBuf, OperationStoreError> {
     std::path::absolute(&self.home)
       .map_err(|source| io_error("cannot resolve home directory", &self.home, source))
+  }
+}
+
+fn validate_database(connection: &Connection, path: &Path) -> Result<(), OperationStoreError> {
+  let application_id: i32 = connection
+    .pragma_query_value(None, "application_id", |row| row.get(0))
+    .map_err(|source| sqlite_error("cannot read database identity", path, source))?;
+  if application_id != APPLICATION_ID {
+    return Err(invalid(path, "unrecognised database identity"));
+  }
+  let version: i32 = connection
+    .pragma_query_value(None, "user_version", |row| row.get(0))
+    .map_err(|source| sqlite_error("cannot read database version", path, source))?;
+  if version != SCHEMA_VERSION {
+    return Err(invalid(
+      path,
+      &format!("unsupported database version {version}"),
+    ));
+  }
+  let identity: String = connection
+    .query_row(
+      "SELECT name FROM storage_identity WHERE id = 1",
+      [],
+      |row| row.get(0),
+    )
+    .map_err(|source| sqlite_error("cannot read database schema", path, source))?;
+  if identity != STORE_IDENTITY {
+    return Err(invalid(path, "unrecognised schema identity"));
+  }
+  let integrity: String = connection
+    .pragma_query_value(None, "integrity_check", |row| row.get(0))
+    .map_err(|source| sqlite_error("cannot check database integrity", path, source))?;
+  if integrity != "ok" {
+    return Err(invalid(
+      path,
+      &format!("integrity check failed: {integrity}"),
+    ));
+  }
+  Ok(())
+}
+
+fn require_database(path: &Path) -> Result<(), OperationStoreError> {
+  fs::symlink_metadata(path).map(|_| ()).map_err(|source| {
+    if source.kind() == io::ErrorKind::NotFound {
+      OperationStoreError::Missing {
+        path: path.to_path_buf(),
+      }
+    } else {
+      io_error("cannot inspect operation database", path, source)
+    }
+  })
+}
+
+fn open_existing_writable(path: &Path) -> Result<WritableConnection, OperationStoreError> {
+  require_database(path)?;
+  let directory = path
+    .parent()
+    .ok_or_else(|| invalid(path, "missing parent directory"))?;
+  let lock = StorageLock::acquire(directory)?;
+  refuse_existing_sidecars(path)?;
+  check_rollback_database_header(path)?;
+  let checked = GuardedConnection::open(path, false)?;
+  validate_database(&checked.connection, path)?;
+  checked.close()?;
+  refuse_existing_sidecars(path)?;
+  let guarded = GuardedConnection::open(path, true)?;
+  ensure_sqlite_writable(&guarded.connection, path)?;
+  Ok(WritableConnection {
+    guarded,
+    _lock: lock,
+  })
+}
+
+fn ensure_sqlite_writable(connection: &Connection, path: &Path) -> Result<(), OperationStoreError> {
+  let readonly = connection
+    .is_readonly(rusqlite::MAIN_DB)
+    .map_err(|source| sqlite_error("cannot check database write access", path, source))?;
+  if readonly {
+    return Err(invalid(path, "SQLite opened the database read-only"));
+  }
+  Ok(())
+}
+
+fn check_rollback_database_header(path: &Path) -> Result<(), OperationStoreError> {
+  #[cfg(target_os = "linux")]
+  let mut file = {
+    use rustix::fs::{Mode, OFlags, open};
+    let descriptor = open(
+      path,
+      OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+      Mode::empty(),
+    )
+    .map_err(|source| io_error("cannot read operation database header", path, source.into()))?;
+    let file = fs::File::from(descriptor);
+    let metadata = file
+      .metadata()
+      .map_err(|source| io_error("cannot inspect operation database", path, source))?;
+    check_private_file(path, &metadata, rustix::process::geteuid().as_raw())?;
+    file
+  };
+  #[cfg(windows)]
+  let _database_guard = crate::windows_storage_acl::open_checked_file(path)?;
+  #[cfg(windows)]
+  let mut file = fs::File::open(path)
+    .map_err(|source| io_error("cannot read operation database header", path, source))?;
+  #[cfg(not(any(target_os = "linux", windows)))]
+  return Err(invalid(
+    path,
+    "operation storage is unsupported on this platform",
+  ));
+  #[cfg(any(target_os = "linux", windows))]
+  {
+    let mut header = [0u8; 100];
+    file
+      .read_exact(&mut header)
+      .map_err(|source| io_error("cannot read operation database header", path, source))?;
+    if &header[..16] != b"SQLite format 3\0" {
+      return Err(invalid(path, "unrecognised SQLite database header"));
+    }
+    if header[18] != 1 || header[19] != 1 {
+      return Err(invalid(
+        path,
+        "only rollback-journal databases can be opened for writing",
+      ));
+    }
+    Ok(())
   }
 }
 
@@ -552,6 +777,124 @@ fn invalid(path: &Path, detail: &str) -> OperationStoreError {
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod guarded_connection_tests {
   use super::*;
+
+  #[test]
+  fn worker_holds_operation_storage_lock() {
+    use std::io::{BufRead, Write};
+
+    let Some(home) = std::env::var_os("CHILLMELON_TEST_STORAGE_LOCK_HOME") else {
+      return;
+    };
+    let directory = PathBuf::from(home).join(".chillmelon");
+    let _lock = StorageLock::acquire(&directory).unwrap();
+    println!("storage-lock-ready");
+    std::io::stdout().flush().unwrap();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).unwrap();
+  }
+
+  #[test]
+  fn writable_open_waits_for_another_process_and_holds_the_lock() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (home, path) = setup();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "operation_store::guarded_connection_tests::worker_holds_operation_storage_lock",
+        "--nocapture",
+      ])
+      .env("CHILLMELON_TEST_STORAGE_LOCK_HOME", home.path())
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .spawn()
+      .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (ready_sender, ready_receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+      let mut stdout = BufReader::new(stdout);
+      let mut line = String::new();
+      loop {
+        line.clear();
+        if stdout.read_line(&mut line).unwrap() == 0 {
+          break;
+        }
+        if line.contains("storage-lock-ready") {
+          ready_sender.send(()).unwrap();
+          break;
+        }
+      }
+      stdout
+    });
+    if ready_receiver
+      .recv_timeout(Duration::from_secs(10))
+      .is_err()
+    {
+      child.kill().unwrap();
+      child.wait().unwrap();
+      reader.join().unwrap();
+      panic!("storage lock worker did not become ready");
+    }
+    let _stdout = reader.join().unwrap();
+    assert!(matches!(
+      try_storage_lock(path.parent().unwrap()),
+      Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock
+    ));
+
+    let (sender, receiver) = mpsc::channel();
+    let child_home = home.path().to_path_buf();
+    let opener = std::thread::spawn(move || {
+      let result = OperationStore::from_home(child_home).check_writable();
+      sender.send(result).unwrap();
+    });
+    assert!(matches!(
+      receiver.recv_timeout(Duration::from_millis(150)),
+      Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    writeln!(child.stdin.take().unwrap(), "release").unwrap();
+    assert!(child.wait().unwrap().success());
+    receiver
+      .recv_timeout(Duration::from_secs(5))
+      .unwrap()
+      .unwrap();
+    opener.join().unwrap();
+
+    let writer = open_existing_writable(&path).unwrap();
+    let directory = path.parent().unwrap();
+    assert!(matches!(
+      try_storage_lock(directory),
+      Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock
+    ));
+    writer.close().unwrap();
+    drop(try_storage_lock(directory).unwrap());
+  }
+
+  #[test]
+  fn writable_open_keeps_protection_during_a_transaction() {
+    let (home, path) = setup();
+    let mut writer = open_existing_writable(&path).unwrap();
+    let transaction = writer.guarded.connection.transaction().unwrap();
+    transaction
+      .execute_batch("UPDATE storage_identity SET name = 'temporary';")
+      .unwrap();
+    let journal = sidecar_paths(&path).next().unwrap();
+    assert!(journal.exists());
+    check_existing_sidecars(&path).unwrap();
+    transaction.rollback().unwrap();
+    writer.close().unwrap();
+    assert!(!journal.exists());
+    OperationStore::from_home(home.path()).validate().unwrap();
+  }
+
+  #[test]
+  fn read_only_sqlite_connection_is_not_writable() {
+    let (_home, path) = setup();
+    let guarded = GuardedConnection::open(&path, false).unwrap();
+    assert!(ensure_sqlite_writable(&guarded.connection, &path).is_err());
+  }
 
   fn setup() -> (tempfile::TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
