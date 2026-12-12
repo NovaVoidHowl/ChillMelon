@@ -1,0 +1,15 @@
+ADR:
+  - changed-files:
+      - any-glob-to-any-file: 'docs/adr/**'
+
+ChillMelon-core:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/chillmelon-core/**'
+
+documentation:
+  - any:
+      - changed-files:
+          - any-glob-to-any-file: 'README.md'
+          - all-globs-to-any-file:
+              - 'docs/**'
+              - '!docs/adr/**'
