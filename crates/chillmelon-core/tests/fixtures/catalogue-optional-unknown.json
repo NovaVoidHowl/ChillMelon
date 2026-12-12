@@ -1,0 +1,37 @@
+[
+  {
+    "_id": 42,
+    "aliases": [],
+    "category": "Utilities",
+    "futureCatalogueField": true,
+    "versions": [
+      {
+        "_version": 7,
+        "approvalStatus": 2,
+        "author": "Example Author",
+        "changelog": "Synthetic change note.",
+        "description": "Synthetic fixture only.",
+        "downloadLink": "https://example.invalid/download",
+        "fileName": "ExampleMod.dll",
+        "futureVersionField": "ignored",
+        "modType": "Mod",
+        "modVersion": "1.2.3",
+        "name": "Synthetic Example Mod",
+        "sourceLink": "https://example.invalid/source"
+      },
+      {
+        "_version": 8,
+        "approvalStatus": 3,
+        "author": "Example Author",
+        "changelog": "Synthetic change note.",
+        "description": "Synthetic fixture only.",
+        "downloadLink": "https://example.invalid/download",
+        "fileName": "ExampleMod.dll",
+        "modType": "Mod",
+        "modVersion": "1.2.2",
+        "name": "Synthetic Example Mod",
+        "sourceLink": "https://example.invalid/source"
+      }
+    ]
+  }
+]

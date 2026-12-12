@@ -1,0 +1,30 @@
+[
+  {
+    "_id": 42,
+    "aliases": [
+      "Example Alias"
+    ],
+    "category": "Utilities",
+    "name": "Synthetic Example Mod",
+    "uploadDate": "2026-01-02T03:04:05Z",
+    "versions": [
+      {
+        "ChilloutVRVersion": "2026.1",
+        "_version": 7,
+        "approvalStatus": 1,
+        "author": "Example Author",
+        "changelog": "Synthetic change note.",
+        "description": "Synthetic fixture only.",
+        "downloadLink": "https://example.invalid/download",
+        "fileName": "ExampleMod.dll",
+        "hash": "opaque-synthetic-hash",
+        "loaderVersion": "0.6.0",
+        "modType": "Mod",
+        "modVersion": "1.2.3",
+        "name": "Synthetic Example Mod",
+        "sourceLink": "https://example.invalid/source",
+        "updateDate": "2026-01-02T03:04:05Z"
+      }
+    ]
+  }
+]
