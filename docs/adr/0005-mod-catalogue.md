@@ -49,3 +49,22 @@ catalogue appear to have failed.
   guarantees an ordering or hash format without evidence.
 - The catalogue alone does not establish which mods are installed. Identification, state transitions and installation
   safety will be specified separately.
+
+## Verified response fields
+
+The original [CVRMelonAssistant `Mod` model](https://github.com/knah/CVRMelonAssistant/blob/8acb06b03cdf342e29c3d42b538affe4a2bf385e/CVRMelonAssistant/Classes/Mod.cs)
+is used with the endpoint declared in its
+[API URL constant](https://github.com/knah/CVRMelonAssistant/blob/8acb06b03cdf342e29c3d42b538affe4a2bf385e/CVRMelonAssistant/Classes/Utils.cs)
+and its [catalogue deserialisation](https://github.com/knah/CVRMelonAssistant/blob/8acb06b03cdf342e29c3d42b538affe4a2bf385e/CVRMelonAssistant/Pages/Mods.xaml.cs).
+That model establishes the outer `_id`, `uploadDate`, `category`, `aliases` and `versions` fields, and the version
+`_version`, `name`, `modVersion`, `modType`, `author`, `description`, `downloadLink`, `sourceLink`, `hash`,
+`updateDate`, `ChilloutVRVersion`, `loaderVersion` and `approvalStatus` fields. The
+[public API implementation's response types](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/types.ts)
+also document `fileName` and `changelog` for versions, and define the numeric statuses as Good = 1, Broken = 2 and
+Retired = 3. Its [response handler](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/index.ts) returns
+the mod list at `/v1/mods`; its sample response also includes a top-level `name`.
+
+The core parser models these verified fields, ignores additional properties for forward compatibility and preserves
+other integer status values as unknown. These historical public sources do not guarantee that the live service has
+not changed; the endpoint could not be queried during implementation. The parser does not infer version ordering or
+hash semantics, and parsing does not fetch or persist catalogue data.
