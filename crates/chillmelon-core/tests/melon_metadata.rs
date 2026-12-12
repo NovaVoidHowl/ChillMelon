@@ -91,12 +91,16 @@ fn fixture_with_options(
   let namespace = string(&mut strings, "MelonLoader");
   let system_type = string(&mut strings, "Type");
   let system = string(&mut strings, "System");
+  let marker = string(&mut strings, "MarkerAttribute`1");
   let constructor = string(&mut strings, ".ctor");
   let assembly = string(&mut strings, "Fixture");
   let melonloader = string(&mut strings, "MelonLoader");
   let system_assembly = string(&mut strings, system_assembly);
   let mut blobs = vec![0];
   let sig = blob(&mut blobs, signature);
+  let generic = blob(&mut blobs, &[0x15, 0x12, 13, 1, 0x08]);
+  let marker_sig = blob(&mut blobs, &[0x20, 0, 1]);
+  let marker_value = blob(&mut blobs, &[1, 0, 0, 0]);
   let mut value = vec![1, 0];
   for item in ["Fixture.Type", "Fixture Mod", version, "Example Author"] {
     ser_string(&mut value, item);
@@ -112,15 +116,21 @@ fn fixture_with_options(
     | (1 << 12)
     | (1 << 32)
     | (1 << 35)
-    | if local != 0 { (1 << 2) | (1 << 6) } else { 0 };
+    | if local != 0 && local != 5 {
+      (1 << 2) | (1 << 6)
+    } else {
+      0
+    }
+    | if local == 5 { 1 << 27 } else { 0 };
   tables.extend_from_slice(&valid.to_le_bytes());
   tables.extend_from_slice(&0u64.to_le_bytes());
   for row_count in [
-    Some(2u32),
-    (local != 0).then_some(if local == 3 { 32 } else { 1 }),
-    (local != 0).then_some(1),
-    Some(1),
+    Some(if local == 5 { 3u32 } else { 2u32 }),
+    (local != 0 && local != 5).then_some(if local == 3 { 32 } else { 1 }),
+    (local != 0 && local != 5).then_some(1),
+    Some(if local == 5 { 2 } else { 1 }),
     Some(count),
+    (local == 5).then_some(1),
     Some(1),
     Some(2),
   ]
@@ -135,7 +145,12 @@ fn fixture_with_options(
     u16le(&mut tables, name);
     u16le(&mut tables, ns);
   }
-  if local != 0 {
+  if local == 5 {
+    for field in [6, marker, namespace] {
+      u16le(&mut tables, field);
+    }
+  }
+  if local != 0 && local != 5 {
     for _ in 0..if local == 3 { 32 } else { 1 } {
       u32le(&mut tables, 0);
       for field in [local_name, namespace, 0, 1, 1] {
@@ -151,19 +166,33 @@ fn fixture_with_options(
   for field in [if local == 2 { 8 } else { 9 }, constructor, sig] {
     u16le(&mut tables, field);
   }
+  if local == 5 {
+    for field in [12, constructor, marker_sig] {
+      u16le(&mut tables, field);
+    }
+  }
   // CustomAttribute constructor = first MemberRef.
   for index in 0..count {
     for field in [
       parent,
-      if local == 1 || local == 3 || (local == 4 && index == 0) {
+      if local == 5 && index == 0 {
+        19
+      } else if local == 1 || local == 3 || (local == 4 && index == 0) {
         10
       } else {
         11
       },
-      value,
+      if local == 5 && index == 0 {
+        marker_value
+      } else {
+        value
+      },
     ] {
       u16le(&mut tables, field);
     }
+  }
+  if local == 5 {
+    u16le(&mut tables, generic);
   }
   // Assembly row.
   u32le(&mut tables, 0x8004);
@@ -247,6 +276,10 @@ const STRING_CTOR: &[u8] = &[0x20, 5, 1, 0x12, 9, 0x0e, 0x0e, 0x0e, 0x0e];
 fn returns_all_matching_attributes_and_rejects_excessive_work() {
   let bytes = fixture_with_count("MelonInfoAttribute", "x", STRING_CTOR, 46, 2);
   assert_eq!(extract_melon_metadata(&bytes).unwrap().len(), 2);
+  let bytes = fixture_with_count("MelonInfoAttribute", "x", STRING_CTOR, 46, 4_899);
+  assert_eq!(extract_melon_metadata(&bytes).unwrap().len(), 4_899);
+  let bytes = fixture_with_count("MelonInfoAttribute", "x", STRING_CTOR, 46, 8_192);
+  assert_eq!(extract_melon_metadata(&bytes).unwrap().len(), 8_192);
   let bytes = fixture_with_count("MelonInfoAttribute", "x", STRING_CTOR, 46, 10_000);
   assert!(matches!(
     extract_melon_metadata(&bytes),
@@ -290,8 +323,19 @@ fn rejects_truncated_cli_metadata_and_excess_streams() {
 }
 
 #[test]
+fn rejects_undersized_cli_directory() {
+  let mut bytes = fixture("MelonInfoAttribute", "1", STRING_CTOR, 46);
+  assert_eq!(extract_melon_metadata(&bytes).unwrap().len(), 1);
+  bytes[0x16c..0x170].copy_from_slice(&1u32.to_le_bytes());
+  assert!(matches!(
+    extract_melon_metadata(&bytes),
+    Err(MelonMetadataError::Malformed(_))
+  ));
+}
+
+#[test]
 fn rejects_table_row_counts_before_parsing_table_contents() {
-  for (table_name, offset, count) in [(b'~', 32, 4097u32), (b'~', 24, 65_536), (b'-', 24, 65_536)] {
+  for (table_name, offset, count) in [(b'~', 32, 8193u32), (b'~', 24, 65_536), (b'-', 24, 65_536)] {
     let mut bytes = fixture("MelonInfoAttribute", "1", STRING_CTOR, 46);
     let header = bytes.windows(4).position(|w| w == b"#~\0\0").unwrap();
     bytes[header + 1] = table_name;
@@ -341,7 +385,12 @@ fn rejects_matching_names_from_an_unverified_assembly_reference() {
 
 #[test]
 fn verifies_system_type_resolution_scope() {
-  for assembly in ["mscorlib", "System.Runtime", "System.Private.CoreLib"] {
+  for assembly in [
+    "mscorlib",
+    "System.Runtime",
+    "System.Private.CoreLib",
+    "netstandard",
+  ] {
     let bytes = fixture_with_options(
       "MelonInfoAttribute",
       "1",
@@ -598,6 +647,14 @@ fn skips_unrelated_local_attributes_but_reports_recognised_local_forms() {
 }
 
 #[test]
+fn skips_generic_attribute_before_melon_attribute() {
+  let bytes = fixture_inner("MelonInfoAttribute", "version", STRING_CTOR, 46, 2, 5);
+  let metadata = extract_melon_metadata(&bytes).unwrap();
+  assert_eq!(metadata.len(), 1);
+  assert_eq!(metadata[0].version, "version");
+}
+
+#[test]
 fn limits_total_work_resolving_local_constructors() {
   let bytes = fixture_inner("OtherAttribute", "1", STRING_CTOR, 46, 4096, 3);
   let result = extract_melon_metadata(&bytes);
@@ -614,7 +671,8 @@ fn file_read_error_includes_path_context() {
     let error = read_melon_metadata_file("example-location.dll", file).unwrap_err();
     assert!(error.to_string().contains("example-location.dll"));
   }
-  let temporary = tempfile::NamedTempFile::new_in(".").unwrap();
+  let directory = tempfile::tempdir().unwrap();
+  let temporary = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
   let write_only = OpenOptions::new()
     .write(true)
     .open(temporary.path())
@@ -654,4 +712,16 @@ fn reads_compiler_produced_fixture() {
   assert_eq!(metadata[0].name, "Compiled Fixture");
   assert_eq!(metadata[0].version, "2026.1-beta+local");
   assert_eq!(metadata[0].author, "Fixture Author");
+  let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+  let optional = pe + 24;
+  let directories = match u16::from_le_bytes(bytes[optional..optional + 2].try_into().unwrap()) {
+    0x10b => optional + 96,
+    0x20b => optional + 112,
+    _ => panic!("unexpected fixture PE format"),
+  };
+  bytes[directories + 14 * 8 + 4..directories + 14 * 8 + 8].copy_from_slice(&1u32.to_le_bytes());
+  assert!(matches!(
+    extract_melon_metadata(&bytes),
+    Err(MelonMetadataError::Malformed(_))
+  ));
 }

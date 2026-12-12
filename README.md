@@ -88,8 +88,8 @@ The core also provides read-only DLL metadata extraction; it does not yet discov
 the MIT-licensed [`cildec` 0.1.0](https://crates.io/crates/cildec) to inspect PE and CLI metadata without loading or
 executing the DLL. It recognises assembly-level `MelonLoader.MelonInfoAttribute` and `MelonModInfoAttribute`
 referenced from an assembly named `MelonLoader`, with the `(Type, string, string, string, string)` constructor.
-The `System.Type` parameter must reference `mscorlib`, `System.Runtime` or `System.Private.CoreLib`; these are
-simple-name checks, not authentication.
+The `System.Type` parameter must reference `mscorlib`, `System.Runtime`, `System.Private.CoreLib` or `netstandard`;
+these are simple-name checks, not authentication.
 The [upstream MelonInfo definition](https://github.com/LavaGang/MelonLoader/blob/5aff4d9d7c16ae153aad2f1035114dbc2713bf99/MelonLoader/Attributes/MelonInfoAttribute.cs)
 and [legacy definition](https://github.com/LavaGang/MelonLoader/blob/5aff4d9d7c16ae153aad2f1035114dbc2713bf99/MelonLoader/BackwardsCompatibility/Melon/MelonModInfoAttribute.cs)
 are the sources for these forms. The attribute blob layout and serialised strings follow
@@ -105,7 +105,7 @@ as encoded, without executing MelonLoader's constructor defaults. Multiple recog
 separately. A matching name and assembly reference is not proof of authenticity.
 
 Inspection limits input to 16 MiB, metadata streams to 32, the sum of declared table rows to 65,536, custom
-attributes to 4,096, local types to 4,096, individual attribute strings to 16 KiB, and total returned text to 1 MiB.
+attributes to 8,192, local types to 4,096, individual attribute strings to 16 KiB, and total returned text to 1 MiB.
 Table row limits are checked before `cildec` verifies table sortedness. Strict metadata parsing and additional
 limits, including a shared 65,536-step local-constructor lookup budget, can reject otherwise usable DLLs.
 Only indices needed for extraction are checked; this is not a full assembly
