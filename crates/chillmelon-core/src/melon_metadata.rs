@@ -8,7 +8,7 @@ use cildec::{CodedIndex, Metadata, PeImage, Strictness, TableId, Token};
 
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_STREAMS: usize = 32;
-const MAX_ATTRIBUTES: u32 = 4096;
+const MAX_ATTRIBUTES: u32 = 8192;
 const MAX_TABLE_ROWS: u64 = 65_536;
 const MAX_FIELD: usize = 16 * 1024;
 const MAX_IDENTIFIER: usize = 256;
@@ -104,6 +104,9 @@ pub fn extract_melon_metadata(bytes: &[u8]) -> Result<Vec<MelonMetadata>> {
   }
   let image = PeImage::parse_with(bytes, Strictness::Strict)
     .map_err(|_| MelonMetadataError::Malformed("PE headers"))?;
+  if image.data_directory(cildec::pe::CLI_HEADER_DIRECTORY).size < 72 {
+    return Err(MelonMetadataError::Malformed("truncated CLI directory"));
+  }
   let cli = image
     .cli_header()
     .map_err(|_| MelonMetadataError::Malformed("CLI header"))?;
@@ -169,6 +172,9 @@ pub fn extract_melon_metadata(bytes: &[u8]) -> Result<Vec<MelonMetadata>> {
         let table = class.table().ok_or(MelonMetadataError::Malformed(
           "attribute constructor parent",
         ))?;
+        if table == TableId::TypeSpec {
+          continue;
+        }
         if table != TableId::TypeRef && table != TableId::TypeDef {
           return Err(MelonMetadataError::Unsupported(
             "attribute constructor parent",
@@ -455,7 +461,7 @@ fn validate_signature(metadata: &Metadata<'_>, signature: &[u8]) -> Result<()> {
     || scope.table() != Some(TableId::AssemblyRef)
     || !matches!(
       heap_name(metadata, TableId::AssemblyRef, scope.rid(), 6)?,
-      b"mscorlib" | b"System.Runtime" | b"System.Private.CoreLib"
+      b"mscorlib" | b"System.Runtime" | b"System.Private.CoreLib" | b"netstandard"
     )
   {
     return Err(MelonMetadataError::Unsupported(
