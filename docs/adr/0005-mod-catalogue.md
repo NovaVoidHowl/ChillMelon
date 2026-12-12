@@ -66,7 +66,7 @@ parser also accepts optional `fileName` and nullable `changelog` fields, and pre
 The core parser models these fields, keeps `fileName` and `changelog` optional, and preserves `gameVersion` as raw
 JSON without assigning it semantics. For status interpretation, maintained-client code provides the evidence:
 CVRMelonAssistant labels status `2` broken and `3` retired in its
-[model](https://github.com/Nirv-git/CVRMelonAssistant/blob/997105eebc78b9059f7b607a3ec59f0482c88bcd/CVRMelonAssistant/Classes/Mod.cs#L30-L32).
+[model](https://github.com/Nirv-git/CVRMelonAssistant/blob/997105eebc78b9059f7b607a3ec59f0482c88bcd/CVRMelonAssistant/Classes/Mod.cs#L37-L38).
 CVRModUpdater counts status `1` as verified and permits update flows only when the status is `1`
 ([count](https://github.com/Nirv-git/CVRModUpdater/blob/776a59c4d3536515c080e60b19f4982091c8cee5/Core/CVRModUpdaterCore.cs#L169-L175),
 [update checks](https://github.com/Nirv-git/CVRModUpdater/blob/776a59c4d3536515c080e60b19f4982091c8cee5/Core/CVRModUpdaterCore.cs#L374-L381),
