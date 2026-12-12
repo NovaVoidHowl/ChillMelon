@@ -90,6 +90,8 @@ cannot be established, fail closed as required by ADR 0014.
 
 ## Consequences
 
+- [ADR 0021](0021-configuration-and-operation-storage.md) defines stable installation IDs and selects SQLite for
+  operation and recovery records.
 - Define complete request and response schemas, action types, stable error codes, pagination, recovery actions,
   configuration discovery and token-file locations before implementation. This inventory does not imply that
   unresolved workflow policies have been decided.

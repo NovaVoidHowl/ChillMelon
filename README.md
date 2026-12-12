@@ -1,15 +1,15 @@
 # ChillMelon
 
 > [!WARNING]
-> **Planning only — ChillMelon is not ready to use.**\
-> This project is still in the planning stage.\
+> **Early development — ChillMelon is not ready to use.**\
+> The project is in its initial implementation stage.\
 > It has no runnable application, builds or releases yet.
 
 ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
 to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
 Proton.
 
-[![Project status: planning](https://img.shields.io/badge/status-planning-orange)](https://github.com/NovaVoidHowl/ChillMelon)
+[![Project status: early development](https://img.shields.io/badge/status-early%20development-orange)](https://github.com/NovaVoidHowl/ChillMelon)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Issues](https://img.shields.io/github/issues/NovaVoidHowl/ChillMelon)](https://github.com/NovaVoidHowl/ChillMelon/issues)
 
@@ -50,13 +50,14 @@ The current plan includes:
 - Providing a desktop GUI, a CLI for automation and a separately started local service API, all using shared core
   behaviour and safety rules.
 
-These are goals, not implemented or released features.
+These are goals, not released features. The initial core can discover and validate Steam installations and provides
+configuration storage, but there is not yet a user interface for selecting or managing installations.
 
 ## Project Status
 
-**Planning stage.**\
-The repository currently contains project guidance and architecture decision records structure; it does not
-yet contain an application workspace or runnable code. There are no builds, packages or releases to download.
+**Early development.**\
+The repository contains an initial Rust core library and architecture decisions, but no runnable application.
+There are no builds, packages or releases to download.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
@@ -64,7 +65,55 @@ the current direction and remaining open questions; they are not user or install
 ## Architecture and Distribution
 
 The planned application uses Rust and [Iced](https://iced.rs/) for its desktop interface. A shared core is intended to
-serve separate GUI and CLI executables and a headless local service.
+serve separate GUI and CLI executables and a headless local service. The initial core provides read-only Steam
+discovery and checks for the expected game executable and data directory; it does not verify game file authenticity
+or completeness. Discovery reports individual scan errors alongside valid results. Discovery has been checked against
+one real Linux Steam installation; other layouts and Windows still need real-installation validation. On Linux, the
+Steam locator may omit inaccessible candidate Steam roots.
+
+The core can explicitly initialise `~/.chillmelon/config.yaml`, add validated installations, rename them and save a GUI
+selection. On Windows the directory is under the user's home directory and is marked hidden. Configuration access
+uses a separate operating-system lock; saves use a temporary file and atomic replacement. Names are trimmed and
+compared using full Unicode case folding, and saved paths are revalidated when selected. Existing invalid, unsupported
+or unrecognised configuration is reported rather than overwritten.
+
+The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
+Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
+the change check cannot eliminate every race. The core can explicitly initialise and validate an empty SQLite
+database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
+recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
+confirmation; creating one does not resolve interrupted work.
+
+On Linux, database initialisation refuses an application directory that is a symbolic link, is not owned by the
+effective user, or does not have `0700` permissions. Validation also checks ownership, permissions and links for the
+database and existing SQLite sidecars. Initialisation on both platforms refuses to replace or discard existing
+sidecars, which may contain recovery data. Linux checks each path component for trusted ownership and replacement
+permissions, and rejects symlinked ancestors; Windows holds directory handles without delete sharing during database
+setup and validation and rejects reparse-point ancestors. These guards target other unprivileged users, not malicious
+processes running as the same user or administrators. Windows setup and validation also check restricted directory,
+database and existing sidecar ACLs. Tightening an existing directory is a separate, explicitly confirmed action that
+can affect permissions on existing children and can partially succeed on failure.
+
+The empty-database bootstrap uses a guarded connection, restricts SQLite temporary storage to memory, and checks its
+live sidecars before committing. Database initialisation, validation and the writable-open check use a persistent
+operating-system lock file to coordinate ChillMelon processes. Stop external SQLite clients before accessing the
+database, as they do not honour this lock.
+
+The writable-open check refuses existing SQLite sidecars and WAL-mode databases, preserving possible recovery data. It
+checks the database identity and integrity before opening it for writing, then closes the connection and releases the
+lock. A successful check does not authorise a later write. This is not yet a general write or recovery API: recovery
+handling, allowed SQL, durability and crash recovery need further work. Sensitive operation and recovery records remain
+disabled until their protection is established and tested on both platforms.
+
+A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
+access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
+Windows runner. Impersonation, junction and concurrent-replacement tests also passed in subsequent Windows CI. The
+guarded-connection, writable-open and lock tests passed in Windows CI. An extension checking separate-user access to
+the lock file still requires a Windows CI run.
+
+The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
+ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
+bundled SQLite provides the database engine. Rustix supplies a safe Linux effective-user-ID query.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
@@ -72,11 +121,17 @@ Windows. These formats and platforms are not available yet and will require vali
 ## Contributing
 
 Contributions and planning discussions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and
-[PROJECTRULES.md](PROJECTRULES.md) before contributing. Since implementation has not started, contributions currently
-focus on project planning and documentation.
+[PROJECTRULES.md](PROJECTRULES.md) before contributing. The Rust workspace can be checked with `cargo fmt --all --check`,
+`cargo test --workspace --locked` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 
 To report a problem or suggest an idea, [open an issue](https://github.com/NovaVoidHowl/ChillMelon/issues). Please do
 not use issues to request support for installing or running ChillMelon yet.
+
+Pull requests are automatically labelled for changes to ADRs, the core crate, and other documentation. The label
+workflow uses `pull_request_target` without checking out or running pull request code. GitHub's Actions event policy
+must allow that event for the label workflow, and the workflow and its configuration must be on the default branch
+before they can run. The configured labels are removed when they no longer match, even if they were added manually;
+other labels are left unchanged.
 
 ## License
 
