@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 mod configuration;
 mod configuration_store;
+mod melon_metadata;
 mod operation_store;
 mod steam;
 #[cfg(windows)]
@@ -15,6 +16,10 @@ mod windows_storage_path;
 
 pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
 pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
+pub use melon_metadata::{
+  MelonMetadata, MelonMetadataError, extract_melon_metadata, read_melon_metadata,
+  read_melon_metadata_file,
+};
 #[cfg(windows)]
 pub use operation_store::ConfirmDirectoryPermissionChange;
 pub use operation_store::{ConfirmDatabaseInitialisation, OperationStore, OperationStoreError};
