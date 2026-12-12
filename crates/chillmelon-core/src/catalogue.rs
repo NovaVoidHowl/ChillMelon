@@ -51,9 +51,14 @@ pub struct CatalogueVersion {
   pub approval_status: ApprovalStatus,
 }
 
-/// The catalogue's numeric approval status, preserving unrecognised values.
+/// A maintained-client interpretation of a catalogue approval status.
+///
+/// Recognised values do not prove that a mod is authentic or safe.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApprovalStatus {
+  Good,
+  Broken,
+  Retired,
   #[default]
   Missing,
   Unknown(i64),
@@ -67,6 +72,9 @@ impl<'de> Deserialize<'de> for ApprovalStatus {
     let value = Option::<i64>::deserialize(deserializer)?;
     Ok(match value {
       None => Self::Missing,
+      Some(1) => Self::Good,
+      Some(2) => Self::Broken,
+      Some(3) => Self::Retired,
       Some(value) => Self::Unknown(value),
     })
   }

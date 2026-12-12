@@ -52,26 +52,26 @@ catalogue appear to have failed.
 
 ## Verified response fields
 
-The original [CVRMelonAssistant `Mod` model](https://github.com/knah/CVRMelonAssistant/blob/8acb06b03cdf342e29c3d42b538affe4a2bf385e/CVRMelonAssistant/Classes/Mod.cs)
-is used with the endpoint declared in its
-[API URL constant](https://github.com/knah/CVRMelonAssistant/blob/8acb06b03cdf342e29c3d42b538affe4a2bf385e/CVRMelonAssistant/Classes/Utils.cs)
-and its [catalogue deserialisation](https://github.com/knah/CVRMelonAssistant/blob/8acb06b03cdf342e29c3d42b538affe4a2bf385e/CVRMelonAssistant/Pages/Mods.xaml.cs).
-That model establishes the outer `_id`, `uploadDate`, `category`, `aliases` and `versions` fields, and the version
-`_version`, `name`, `modVersion`, `modType`, `author`, `description`, `downloadLink`, `sourceLink`, `hash`,
+The maintained [CVRMelonAssistant `Mod` model](https://github.com/Nirv-git/CVRMelonAssistant/blob/997105eebc78b9059f7b607a3ec59f0482c88bcd/CVRMelonAssistant/Classes/Mod.cs)
+contains the catalogue identifiers, aliases, versions and version metadata represented by the parser. Its
+[API URL constant](https://github.com/Nirv-git/CVRMelonAssistant/blob/997105eebc78b9059f7b607a3ec59f0482c88bcd/CVRMelonAssistant/Classes/Utils.cs)
+points to `/v1/mods`; its [catalogue loader](https://github.com/Nirv-git/CVRMelonAssistant/blob/997105eebc78b9059f7b607a3ec59f0482c88bcd/CVRMelonAssistant/Pages/Mods.xaml.cs)
+deserialises that response. These client sources establish the fields consumed by the application, not an official API
+specification. The model establishes the outer `_id`, `uploadDate`, `category`, `aliases` and `versions` fields.
+Version entries include `_version`, `name`, `modVersion`, `modType`, `author`, `description`, `downloadLink`,
+`sourceLink`, `hash`,
 `updateDate`, `ChilloutVRVersion`, `loaderVersion` and `approvalStatus` fields. The
-[public API implementation's response types](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/types.ts)
-also document `fileName` and `changelog` for versions. This implementation was a temporary API archived in 2022;
-its [response handler](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/index.ts) returns a mod list at
-`/v1/mods`, and its type comments say Good = 1, Broken = 2 and Retired = 3. The original
-[CVRMelonAssistant model](https://github.com/knah/CVRMelonAssistant/blob/401f2cb8887d301a4137e0644c2ded56f34abdf3/CVRMelonAssistant/Classes/Mod.cs),
-last changed in July 2022, likewise labels 2 as broken and 3 as retired. These are historical client/API
-interpretations, not a current authoritative definition. No current authoritative source confirming the meanings of
-1, 2 or 3 was found; the live API could not be reached from the task environment. A live response confirms values
-occur, not what they mean. Its sample response also includes a top-level `name`. Live-response validation has
-confirmed that version entries may omit `fileName`, contain a null `changelog`, and include `gameVersion`.
+parser also accepts optional `fileName` and nullable `changelog` fields, and preserves `gameVersion` as raw JSON.
 
 The core parser models these fields, keeps `fileName` and `changelog` optional, and preserves `gameVersion` as raw
-JSON without assigning it semantics. Every supplied integer approval status is retained as unknown, including 1, 2
-and 3; an absent or null value is represented as missing/unknown. This avoids applying historical meanings as if they
-were confirmed by the current service. Additional properties are ignored for forward compatibility. The parser does
-not infer version ordering or hash semantics, and parsing does not fetch or persist catalogue data.
+JSON without assigning it semantics. For status interpretation, maintained-client code provides the evidence:
+CVRMelonAssistant labels status `2` broken and `3` retired in its
+[model](https://github.com/Nirv-git/CVRMelonAssistant/blob/997105eebc78b9059f7b607a3ec59f0482c88bcd/CVRMelonAssistant/Classes/Mod.cs#L30-L32).
+CVRModUpdater counts status `1` as verified and permits update flows only when the status is `1`
+([count](https://github.com/Nirv-git/CVRModUpdater/blob/776a59c4d3536515c080e60b19f4982091c8cee5/Core/CVRModUpdaterCore.cs#L169-L175),
+[update checks](https://github.com/Nirv-git/CVRModUpdater/blob/776a59c4d3536515c080e60b19f4982091c8cee5/Core/CVRModUpdaterCore.cs#L374-L381),
+[installed-mod checks](https://github.com/Nirv-git/CVRModUpdater/blob/776a59c4d3536515c080e60b19f4982091c8cee5/Core/CVRModUpdaterCore.cs#L397-L409)).
+Accordingly, the parser interprets `1`, `2` and `3` as Good, Broken and Retired. These are maintained-client
+interpretations, not an official API specification or proof of a mod's authenticity or safety. Other integers remain
+unknown, while absent or null status remains missing. Additional properties are ignored for forward compatibility.
+The parser does not infer version ordering or hash semantics, and parsing does not fetch or persist catalogue data.
