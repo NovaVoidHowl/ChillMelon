@@ -29,7 +29,7 @@ fn parses_catalogue_fields_used_for_browsing_and_identification() {
         chillout_vr_version: Some("2026.1".to_owned()),
         loader_version: Some("0.6.0".to_owned()),
         game_version: serde_json::json!("synthetic-game-version"),
-        approval_status: ApprovalStatus::Good,
+        approval_status: ApprovalStatus::Unknown(1),
       }],
     }
   );
@@ -55,11 +55,11 @@ fn accepts_missing_optional_and_unknown_fields() {
   );
   assert_eq!(
     catalogue[0].versions[0].approval_status,
-    ApprovalStatus::Broken
+    ApprovalStatus::Unknown(2)
   );
   assert_eq!(
     catalogue[0].versions[1].approval_status,
-    ApprovalStatus::Retired
+    ApprovalStatus::Unknown(3)
   );
 }
 
@@ -109,7 +109,7 @@ fn treats_missing_approval_status_as_unknown() {
 }
 
 #[test]
-fn preserves_unrecognised_approval_status_without_classifying_it() {
+fn preserves_numeric_approval_status_without_classifying_it() {
   let catalogue = parse_mod_catalogue(
     r#"[{
       "_id": 42,

@@ -60,13 +60,18 @@ That model establishes the outer `_id`, `uploadDate`, `category`, `aliases` and 
 `_version`, `name`, `modVersion`, `modType`, `author`, `description`, `downloadLink`, `sourceLink`, `hash`,
 `updateDate`, `ChilloutVRVersion`, `loaderVersion` and `approvalStatus` fields. The
 [public API implementation's response types](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/types.ts)
-also document `fileName` and `changelog` for versions, and define the numeric statuses as Good = 1, Broken = 2 and
-Retired = 3. Its [response handler](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/index.ts) returns
-the mod list at `/v1/mods`; its sample response also includes a top-level `name`. Live-response validation has since
+also document `fileName` and `changelog` for versions. This implementation was a temporary API archived in 2022;
+its [response handler](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/index.ts) returns a mod list at
+`/v1/mods`, and its type comments say Good = 1, Broken = 2 and Retired = 3. The original
+[CVRMelonAssistant model](https://github.com/knah/CVRMelonAssistant/blob/401f2cb8887d301a4137e0644c2ded56f34abdf3/CVRMelonAssistant/Classes/Mod.cs),
+last changed in July 2022, likewise labels 2 as broken and 3 as retired. These are historical client/API
+interpretations, not a current authoritative definition. No current authoritative source confirming the meanings of
+1, 2 or 3 was found; the live API could not be reached from the task environment. A live response confirms values
+occur, not what they mean. Its sample response also includes a top-level `name`. Live-response validation has
 confirmed that version entries may omit `fileName`, contain a null `changelog`, and include `gameVersion`.
 
 The core parser models these fields, keeps `fileName` and `changelog` optional, and preserves `gameVersion` as raw
-JSON without assigning it semantics. An absent or null approval status is represented as missing/unknown; supplied
-unrecognised integer values remain distinct unknown statuses. Additional properties are ignored for forward
-compatibility. These historical public sources do not guarantee that the live service has not changed. The parser
-does not infer version ordering or hash semantics, and parsing does not fetch or persist catalogue data.
+JSON without assigning it semantics. Every supplied integer approval status is retained as unknown, including 1, 2
+and 3; an absent or null value is represented as missing/unknown. This avoids applying historical meanings as if they
+were confirmed by the current service. Additional properties are ignored for forward compatibility. The parser does
+not infer version ordering or hash semantics, and parsing does not fetch or persist catalogue data.
