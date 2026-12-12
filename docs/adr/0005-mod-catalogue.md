@@ -62,9 +62,11 @@ That model establishes the outer `_id`, `uploadDate`, `category`, `aliases` and 
 [public API implementation's response types](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/types.ts)
 also document `fileName` and `changelog` for versions, and define the numeric statuses as Good = 1, Broken = 2 and
 Retired = 3. Its [response handler](https://github.com/UnusualNorm/CVRMelonModAPI/blob/main/src/index.ts) returns
-the mod list at `/v1/mods`; its sample response also includes a top-level `name`.
+the mod list at `/v1/mods`; its sample response also includes a top-level `name`. Live-response validation has since
+confirmed that version entries may omit `fileName`, contain a null `changelog`, and include `gameVersion`.
 
-The core parser models these verified fields, ignores additional properties for forward compatibility and preserves
-other integer status values as unknown. These historical public sources do not guarantee that the live service has
-not changed; the endpoint could not be queried during implementation. The parser does not infer version ordering or
-hash semantics, and parsing does not fetch or persist catalogue data.
+The core parser models these fields, keeps `fileName` and `changelog` optional, and preserves `gameVersion` as raw
+JSON without assigning it semantics. An absent or null approval status is represented as missing/unknown; supplied
+unrecognised integer values remain distinct unknown statuses. Additional properties are ignored for forward
+compatibility. These historical public sources do not guarantee that the live service has not changed. The parser
+does not infer version ordering or hash semantics, and parsing does not fetch or persist catalogue data.

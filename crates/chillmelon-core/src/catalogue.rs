@@ -27,15 +27,16 @@ pub struct CatalogueVersion {
   pub mod_version: String,
   #[serde(rename = "modType")]
   pub mod_type: String,
-  #[serde(rename = "fileName")]
-  pub file_name: String,
+  #[serde(default, rename = "fileName")]
+  pub file_name: Option<String>,
   pub author: String,
   pub description: String,
   #[serde(rename = "downloadLink")]
   pub download_link: String,
   #[serde(rename = "sourceLink")]
   pub source_link: String,
-  pub changelog: String,
+  #[serde(default)]
+  pub changelog: Option<String>,
   #[serde(default)]
   pub hash: Option<String>,
   #[serde(default, rename = "updateDate")]
@@ -44,16 +45,20 @@ pub struct CatalogueVersion {
   pub chillout_vr_version: Option<String>,
   #[serde(default, rename = "loaderVersion")]
   pub loader_version: Option<String>,
-  #[serde(rename = "approvalStatus")]
+  #[serde(default, rename = "gameVersion")]
+  pub game_version: serde_json::Value,
+  #[serde(default, rename = "approvalStatus")]
   pub approval_status: ApprovalStatus,
 }
 
 /// The catalogue's numeric approval status, preserving unrecognised values.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApprovalStatus {
   Good,
   Broken,
   Retired,
+  #[default]
+  Missing,
   Unknown(i32),
 }
 
@@ -62,12 +67,13 @@ impl<'de> Deserialize<'de> for ApprovalStatus {
   where
     D: serde::Deserializer<'de>,
   {
-    let value = i32::deserialize(deserializer)?;
+    let value = Option::<i32>::deserialize(deserializer)?;
     Ok(match value {
-      1 => Self::Good,
-      2 => Self::Broken,
-      3 => Self::Retired,
-      other => Self::Unknown(other),
+      None => Self::Missing,
+      Some(1) => Self::Good,
+      Some(2) => Self::Broken,
+      Some(3) => Self::Retired,
+      Some(other) => Self::Unknown(other),
     })
   }
 }

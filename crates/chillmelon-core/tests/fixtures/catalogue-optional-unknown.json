@@ -9,11 +9,13 @@
         "_version": 7,
         "approvalStatus": 2,
         "author": "Example Author",
-        "changelog": "Synthetic change note.",
+        "changelog": null,
         "description": "Synthetic fixture only.",
         "downloadLink": "https://example.invalid/download",
-        "fileName": "ExampleMod.dll",
         "futureVersionField": "ignored",
+        "gameVersion": {
+          "synthetic": "game-version"
+        },
         "modType": "Mod",
         "modVersion": "1.2.3",
         "name": "Synthetic Example Mod",
