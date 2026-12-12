@@ -1,0 +1,24 @@
+name: Copilot setup
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+permissions: {}
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install pre-commit
+        run: |
+          python3 -m venv "$RUNNER_TEMP/copilot-tools"
+          "$RUNNER_TEMP/copilot-tools/bin/python" -m pip install pre-commit==4.7.0
+          "$RUNNER_TEMP/copilot-tools/bin/pre-commit" --version
+          echo "$RUNNER_TEMP/copilot-tools/bin" >> "$GITHUB_PATH"
