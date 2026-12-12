@@ -127,6 +127,12 @@ Contributions and planning discussions are welcome. Please read [CONTRIBUTING.md
 To report a problem or suggest an idea, [open an issue](https://github.com/NovaVoidHowl/ChillMelon/issues). Please do
 not use issues to request support for installing or running ChillMelon yet.
 
+Pull requests are automatically labelled for changes to ADRs, the core crate, and other documentation. The label
+workflow uses `pull_request_target` without checking out or running pull request code. GitHub's Actions event policy
+must allow that event for the label workflow, and the workflow and its configuration must be on the default branch
+before they can run. The configured labels are removed when they no longer match, even if they were added manually;
+other labels are left unchanged.
+
 ## License
 
 ChillMelon is licensed under the [MIT License](LICENSE).
