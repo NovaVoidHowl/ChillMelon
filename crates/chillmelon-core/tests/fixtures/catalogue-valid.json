@@ -17,6 +17,7 @@
         "description": "Synthetic fixture only.",
         "downloadLink": "https://example.invalid/download",
         "fileName": "ExampleMod.dll",
+        "gameVersion": "synthetic-game-version",
         "hash": "opaque-synthetic-hash",
         "loaderVersion": "0.6.0",
         "modType": "Mod",
