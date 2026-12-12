@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+cildec = "=0.1.0"
 getrandom = "0.4"
 home = "0.5"
 icu_casemap = "2.4"
