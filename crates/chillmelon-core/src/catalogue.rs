@@ -54,12 +54,9 @@ pub struct CatalogueVersion {
 /// The catalogue's numeric approval status, preserving unrecognised values.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApprovalStatus {
-  Good,
-  Broken,
-  Retired,
   #[default]
   Missing,
-  Unknown(i32),
+  Unknown(i64),
 }
 
 impl<'de> Deserialize<'de> for ApprovalStatus {
@@ -67,13 +64,10 @@ impl<'de> Deserialize<'de> for ApprovalStatus {
   where
     D: serde::Deserializer<'de>,
   {
-    let value = Option::<i32>::deserialize(deserializer)?;
+    let value = Option::<i64>::deserialize(deserializer)?;
     Ok(match value {
       None => Self::Missing,
-      Some(1) => Self::Good,
-      Some(2) => Self::Broken,
-      Some(3) => Self::Retired,
-      Some(other) => Self::Unknown(other),
+      Some(value) => Self::Unknown(value),
     })
   }
 }
