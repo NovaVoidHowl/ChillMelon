@@ -455,13 +455,13 @@ fn refresh_flag_state(
 }
 
 fn load_catalogue_cache(path: &Path) -> Result<(u64, CatalogueSnapshot), CatalogueCacheError> {
-  let text = fs::read_to_string(path).map_err(|source| CatalogueCacheError::Io {
+  let bytes = fs::read(path).map_err(|source| CatalogueCacheError::Io {
     action: "cannot read catalogue cache",
     path: path.to_path_buf(),
     source,
   })?;
   let payload: CachedCataloguePayload =
-    serde_json::from_str(&text).map_err(|source| CatalogueCacheError::Decode {
+    serde_json::from_slice(&bytes).map_err(|source| CatalogueCacheError::Decode {
       path: path.to_path_buf(),
       source,
     })?;

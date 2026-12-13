@@ -448,3 +448,39 @@ fn overlapping_refreshes_with_equal_times_commit_in_request_order() {
     assert!(matches!(second.catalogue, CatalogueRefreshState::Fresh(_)));
   });
 }
+
+#[test]
+fn invalid_utf8_cache_without_sequence_can_be_replaced() {
+  check_invalid_utf8_recovery(false);
+}
+
+#[test]
+fn invalid_utf8_cache_with_sequence_can_be_replaced() {
+  check_invalid_utf8_recovery(true);
+}
+
+fn check_invalid_utf8_recovery(with_sequence: bool) {
+  let temporary = tempfile::tempdir().unwrap();
+  let cache = temporary.path().join("catalogue.json");
+  if with_sequence {
+    let initial = refresh_catalogue_with_fetcher_at(&cache, test_time(1), |_| Ok("[]".into()));
+    assert!(matches!(initial.catalogue, CatalogueRefreshState::Fresh(_)));
+  }
+  fs::write(&cache, [0xff, 0xfe]).unwrap();
+  let result = refresh_catalogue_with_fetcher_at(&cache, test_time(2), |url| {
+    if url == MOD_CATALOGUE_URL {
+      Ok(fixture("catalogue-valid.json"))
+    } else {
+      Ok("[]".into())
+    }
+  });
+  assert!(matches!(result.catalogue, CatalogueRefreshState::Fresh(_)));
+  let offline = refresh_catalogue_with_fetcher_at(&cache, test_time(3), |_| {
+    Err(RemoteFetchError::request("offline"))
+  });
+  let CatalogueRefreshState::Stale { snapshot, .. } = offline.catalogue else {
+    panic!("expected the repaired cache");
+  };
+  assert_eq!(snapshot.last_successful_refresh, test_time(2));
+  assert_eq!(snapshot.mods[0].id, 42);
+}
