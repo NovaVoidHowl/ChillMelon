@@ -1,7 +1,17 @@
 use std::error::Error;
 use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+/// The CVR Modding Group catalogue endpoint.
+pub const MOD_CATALOGUE_URL: &str = "https://api.cvrmg.com/v1/mods";
+/// The maintained assistant's separate marker list endpoint.
+pub const MOD_FLAG_LIST_URL: &str =
+  "https://gist.githubusercontent.com/Nirv-git/1963e20d855c401349820a93b4d2639b/raw";
 
 /// One mod entry from the CVR Modding Group catalogue.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -99,4 +109,334 @@ impl Error for CatalogueParseError {
 /// Parse a catalogue response without fetching, caching, or otherwise changing data.
 pub fn parse_mod_catalogue(input: &str) -> Result<Vec<CatalogueMod>, CatalogueParseError> {
   serde_json::from_str(input).map_err(CatalogueParseError)
+}
+
+/// A successful, validated catalogue snapshot.
+#[derive(Clone, Debug)]
+pub struct CatalogueSnapshot {
+  pub mods: Vec<CatalogueMod>,
+  pub last_successful_refresh: SystemTime,
+}
+
+/// Outcome for refreshing the catalogue, including stale fallback state.
+#[derive(Debug)]
+pub enum CatalogueRefreshState {
+  Fresh(CatalogueSnapshot),
+  Stale {
+    snapshot: CatalogueSnapshot,
+    refresh_error: CatalogueRefreshError,
+  },
+  Unavailable {
+    refresh_error: CatalogueRefreshError,
+    cache_error: Option<CatalogueCacheError>,
+  },
+}
+
+/// Outcome for loading the independent flag list.
+#[derive(Debug)]
+pub enum FlagListRefreshState {
+  Fresh(serde_json::Value),
+  Unavailable(FlagListRefreshError),
+}
+
+/// Combined refresh results for catalogue and flag sources.
+#[derive(Debug)]
+pub struct CatalogueRefreshOutcome {
+  pub catalogue: CatalogueRefreshState,
+  pub flags: FlagListRefreshState,
+}
+
+/// A transport error when fetching a remote response.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RemoteFetchError {
+  Request {
+    detail: String,
+  },
+  UnsupportedScheme {
+    detail: String,
+  },
+}
+
+impl RemoteFetchError {
+  pub fn request(detail: impl Into<String>) -> Self {
+    Self::Request {
+      detail: detail.into(),
+    }
+  }
+
+  pub fn unsupported_scheme(detail: impl Into<String>) -> Self {
+    Self::UnsupportedScheme {
+      detail: detail.into(),
+    }
+  }
+}
+
+impl fmt::Display for RemoteFetchError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Request { detail } => write!(formatter, "{detail}"),
+      Self::UnsupportedScheme { detail } => write!(formatter, "{detail}"),
+    }
+  }
+}
+
+impl Error for RemoteFetchError {}
+
+/// A failure refreshing the catalogue from remote data.
+#[derive(Debug)]
+pub enum CatalogueRefreshError {
+  Fetch(RemoteFetchError),
+  Parse(CatalogueParseError),
+  CacheWrite {
+    path: PathBuf,
+    source: io::Error,
+  },
+}
+
+impl fmt::Display for CatalogueRefreshError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Fetch(source) => write!(formatter, "cannot fetch catalogue: {source}"),
+      Self::Parse(source) => source.fmt(formatter),
+      Self::CacheWrite { path, source } => {
+        write!(
+          formatter,
+          "cannot replace catalogue cache {}: {source}",
+          path.display()
+        )
+      }
+    }
+  }
+}
+
+impl Error for CatalogueRefreshError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      Self::Fetch(source) => Some(source),
+      Self::Parse(source) => Some(source),
+      Self::CacheWrite { source, .. } => Some(source),
+    }
+  }
+}
+
+/// A failure loading a previously cached catalogue snapshot.
+#[derive(Debug)]
+pub enum CatalogueCacheError {
+  Io {
+    action: &'static str,
+    path: PathBuf,
+    source: io::Error,
+  },
+  Decode {
+    path: PathBuf,
+    source: serde_json::Error,
+  },
+  InvalidCatalogue(CatalogueParseError),
+}
+
+impl fmt::Display for CatalogueCacheError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Io {
+        action,
+        path,
+        source,
+      } => {
+        write!(formatter, "{action} {}: {source}", path.display())
+      }
+      Self::Decode { path, source } => {
+        write!(
+          formatter,
+          "invalid catalogue cache format {}: {source}",
+          path.display()
+        )
+      }
+      Self::InvalidCatalogue(source) => write!(formatter, "invalid cached catalogue: {source}"),
+    }
+  }
+}
+
+impl Error for CatalogueCacheError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      Self::Io { source, .. } => Some(source),
+      Self::Decode { source, .. } => Some(source),
+      Self::InvalidCatalogue(source) => Some(source),
+    }
+  }
+}
+
+/// A failure loading the separate flag list.
+#[derive(Debug)]
+pub enum FlagListRefreshError {
+  Fetch(RemoteFetchError),
+  Parse(serde_json::Error),
+}
+
+impl fmt::Display for FlagListRefreshError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Fetch(source) => write!(formatter, "cannot fetch flag list: {source}"),
+      Self::Parse(source) => write!(formatter, "invalid flag list response: {source}"),
+    }
+  }
+}
+
+impl Error for FlagListRefreshError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      Self::Fetch(source) => Some(source),
+      Self::Parse(source) => Some(source),
+    }
+  }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct CachedCataloguePayload {
+  last_successful_refresh_unix_seconds: u64,
+  response: String,
+}
+
+/// Refresh the catalogue and its independent flag list using HTTPS.
+pub fn refresh_catalogue(cache_path: impl AsRef<Path>) -> CatalogueRefreshOutcome {
+  refresh_catalogue_with_fetcher_at(cache_path, SystemTime::now(), fetch_https_body)
+}
+
+/// Refresh using an injected fetcher and timestamp, for deterministic tests.
+pub fn refresh_catalogue_with_fetcher_at<F>(
+  cache_path: impl AsRef<Path>,
+  refreshed_at: SystemTime,
+  mut fetcher: F,
+) -> CatalogueRefreshOutcome
+where
+  F: FnMut(&str) -> Result<String, RemoteFetchError>,
+{
+  let cache_path = cache_path.as_ref();
+  let catalogue = refresh_catalogue_state(cache_path, refreshed_at, &mut fetcher);
+  let flags = refresh_flag_state(&mut fetcher);
+  CatalogueRefreshOutcome {
+    catalogue,
+    flags,
+  }
+}
+
+fn refresh_catalogue_state(
+  cache_path: &Path,
+  refreshed_at: SystemTime,
+  fetcher: &mut impl FnMut(&str) -> Result<String, RemoteFetchError>,
+) -> CatalogueRefreshState {
+  let response = match fetcher(MOD_CATALOGUE_URL) {
+    Ok(response) => response,
+    Err(source) => return fallback_to_cache(cache_path, CatalogueRefreshError::Fetch(source)),
+  };
+  let mods = match parse_mod_catalogue(&response) {
+    Ok(mods) => mods,
+    Err(source) => return fallback_to_cache(cache_path, CatalogueRefreshError::Parse(source)),
+  };
+  if let Err(source) = store_catalogue_cache(cache_path, &response, refreshed_at) {
+    return fallback_to_cache(
+      cache_path,
+      CatalogueRefreshError::CacheWrite {
+        path: cache_path.to_path_buf(),
+        source,
+      },
+    );
+  }
+  CatalogueRefreshState::Fresh(CatalogueSnapshot {
+    mods,
+    last_successful_refresh: refreshed_at,
+  })
+}
+
+fn fallback_to_cache(
+  cache_path: &Path,
+  refresh_error: CatalogueRefreshError,
+) -> CatalogueRefreshState {
+  match load_catalogue_cache(cache_path) {
+    Ok(snapshot) => CatalogueRefreshState::Stale {
+      snapshot,
+      refresh_error,
+    },
+    Err(cache_error) => CatalogueRefreshState::Unavailable {
+      refresh_error,
+      cache_error: Some(cache_error),
+    },
+  }
+}
+
+fn refresh_flag_state(
+  fetcher: &mut impl FnMut(&str) -> Result<String, RemoteFetchError>,
+) -> FlagListRefreshState {
+  let response = match fetcher(MOD_FLAG_LIST_URL) {
+    Ok(response) => response,
+    Err(source) => return FlagListRefreshState::Unavailable(FlagListRefreshError::Fetch(source)),
+  };
+  match serde_json::from_str(&response) {
+    Ok(flags) => FlagListRefreshState::Fresh(flags),
+    Err(source) => FlagListRefreshState::Unavailable(FlagListRefreshError::Parse(source)),
+  }
+}
+
+fn load_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCacheError> {
+  let text = fs::read_to_string(path).map_err(|source| CatalogueCacheError::Io {
+    action: "cannot read catalogue cache",
+    path: path.to_path_buf(),
+    source,
+  })?;
+  let payload: CachedCataloguePayload =
+    serde_json::from_str(&text).map_err(|source| CatalogueCacheError::Decode {
+      path: path.to_path_buf(),
+      source,
+    })?;
+  let mods =
+    parse_mod_catalogue(&payload.response).map_err(CatalogueCacheError::InvalidCatalogue)?;
+  Ok(CatalogueSnapshot {
+    mods,
+    last_successful_refresh: UNIX_EPOCH
+      + Duration::from_secs(payload.last_successful_refresh_unix_seconds),
+  })
+}
+
+fn store_catalogue_cache(
+  path: &Path,
+  response: &str,
+  refreshed_at: SystemTime,
+) -> Result<(), io::Error> {
+  if let Some(parent) = path.parent() {
+    fs::create_dir_all(parent)?;
+  }
+  let last_successful_refresh_unix_seconds = refreshed_at
+    .duration_since(UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_secs();
+  let payload = CachedCataloguePayload {
+    last_successful_refresh_unix_seconds,
+    response: response.to_owned(),
+  };
+  let serialised = serde_json::to_string(&payload)
+    .map_err(|source| io::Error::other(format!("cannot encode catalogue cache: {source}")))?;
+  let temporary_directory = path.parent().unwrap_or_else(|| Path::new("."));
+  let mut temporary = tempfile::NamedTempFile::new_in(temporary_directory)?;
+  temporary.write_all(serialised.as_bytes())?;
+  temporary.as_file().sync_all()?;
+  temporary.persist(path).map(|_| ()).map_err(|error| error.error)
+}
+
+fn fetch_https_body(url: &str) -> Result<String, RemoteFetchError> {
+  if !url.starts_with("https://") {
+    return Err(RemoteFetchError::unsupported_scheme(format!(
+      "unsupported URL scheme for catalogue source: {url}"
+    )));
+  }
+  let response =
+    reqwest::blocking::get(url).map_err(|source| RemoteFetchError::request(source.to_string()))?;
+  if !response.status().is_success() {
+    return Err(RemoteFetchError::request(format!(
+      "request failed with HTTP status {}",
+      response.status()
+    )));
+  }
+  response
+    .text()
+    .map_err(|source| RemoteFetchError::request(source.to_string()))
 }

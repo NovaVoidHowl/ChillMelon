@@ -17,7 +17,10 @@ mod windows_storage_acl;
 mod windows_storage_path;
 
 pub use catalogue::{
-  ApprovalStatus, CatalogueMod, CatalogueParseError, CatalogueVersion, parse_mod_catalogue,
+  ApprovalStatus, CatalogueCacheError, CatalogueMod, CatalogueParseError, CatalogueRefreshError,
+  CatalogueRefreshOutcome, CatalogueRefreshState, CatalogueSnapshot, CatalogueVersion,
+  FlagListRefreshError, FlagListRefreshState, MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL,
+  RemoteFetchError, parse_mod_catalogue, refresh_catalogue, refresh_catalogue_with_fetcher_at,
 };
 pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
 pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
