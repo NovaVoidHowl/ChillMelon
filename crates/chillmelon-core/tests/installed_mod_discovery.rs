@@ -37,20 +37,16 @@ fn file_name(path: &std::path::Path) -> String {
 fn discovers_and_classifies_installed_mod_dlls() {
   let temp = tempfile::tempdir().unwrap();
   let game = temp.path();
-  for path in [
-    "Mods",
-    "Mods/Broken",
-    "Mods/Retired",
-    "Plugins",
-    "Plugins/Broken",
-    "Plugins/Retired",
-  ] {
+  for path in ["Mods", "Mods/Retired", "Plugins", "Plugins/Retired"] {
     fs::create_dir_all(game.join(path)).unwrap();
   }
+  fs::create_dir_all(game.join("Mods/Desktop")).unwrap();
 
   let compiled = decode_compiler_fixture();
   fs::write(game.join("Mods/recognised.dll"), &compiled).unwrap();
   fs::write(game.join("Plugins/duplicate.dll"), &compiled).unwrap();
+  fs::write(game.join("Mods/readme.txt"), b"not a dll").unwrap();
+  fs::write(game.join("Mods/Desktop/nested.dll"), &compiled).unwrap();
 
   let mut unknown = compiled.clone();
   replace_once(&mut unknown, b"Compiled Fixture", b"Unlisted Fixture");
@@ -58,15 +54,15 @@ fn discovers_and_classifies_installed_mod_dlls() {
 
   let mut ambiguous = compiled.clone();
   replace_once(&mut ambiguous, b"Compiled Fixture", b"Conflict Fixture");
-  fs::write(game.join("Plugins/Broken/ambiguous.dll"), &ambiguous).unwrap();
+  fs::write(game.join("Plugins/ambiguous.dll"), &ambiguous).unwrap();
 
-  let mut unsupported = compiled.clone();
+  let mut no_metadata = compiled.clone();
   replace_once(
-    &mut unsupported,
+    &mut no_metadata,
     b"MelonInfoAttribute",
     b"OtherInfoAttribute",
   );
-  fs::write(game.join("Mods/Retired/unsupported.dll"), &unsupported).unwrap();
+  fs::write(game.join("Mods/Retired/no_metadata.dll"), &no_metadata).unwrap();
 
   fs::write(game.join("Mods/invalid.dll"), b"not-a-dll").unwrap();
 
@@ -122,12 +118,21 @@ fn discovers_and_classifies_installed_mod_dlls() {
   .unwrap();
 
   let report = discover_installed_mods(game, &catalogue);
-  assert!(report.missing_locations.is_empty());
+  assert_eq!(report.missing_locations.len(), 2);
+  assert!(report.missing_locations.iter().any(|issue| {
+    issue.location == InstalledDllLocation::ModsBroken && issue.kind == MissingLocationKind::Missing
+  }));
+  assert!(report.missing_locations.iter().any(|issue| {
+    issue.location == InstalledDllLocation::PluginsBroken
+      && issue.kind == MissingLocationKind::Missing
+  }));
 
   let mut files = BTreeMap::new();
   for file in report.files {
     files.insert(file_name(&file.path), file);
   }
+  assert!(!files.contains_key("nested.dll"));
+  assert!(!files.contains_key("readme.txt"));
 
   let recognised = files.get("recognised.dll").unwrap();
   assert_eq!(recognised.location, InstalledDllLocation::Mods);
@@ -160,7 +165,7 @@ fn discovers_and_classifies_installed_mod_dlls() {
   assert_eq!(unknown.catalogue_match, CatalogueMatch::Unmatched);
 
   let ambiguous = files.get("ambiguous.dll").unwrap();
-  assert_eq!(ambiguous.location, InstalledDllLocation::PluginsBroken);
+  assert_eq!(ambiguous.location, InstalledDllLocation::Plugins);
   let InstalledModInspection::Recognised(ambiguous) = &ambiguous.inspection else {
     panic!("expected ambiguous recognised metadata");
   };
@@ -171,10 +176,10 @@ fn discovers_and_classifies_installed_mod_dlls() {
     CatalogueMatch::Ambiguous { ids: vec![11, 12] }
   );
 
-  let unsupported = files.get("unsupported.dll").unwrap();
-  assert_eq!(unsupported.location, InstalledDllLocation::ModsRetired);
+  let no_metadata = files.get("no_metadata.dll").unwrap();
+  assert_eq!(no_metadata.location, InstalledDllLocation::ModsRetired);
   assert!(matches!(
-    unsupported.inspection,
+    no_metadata.inspection,
     InstalledModInspection::Unsupported { .. }
   ));
 

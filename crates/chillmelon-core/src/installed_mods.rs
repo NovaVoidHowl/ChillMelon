@@ -149,13 +149,25 @@ fn discover_location_files(
   catalogue: &[CatalogueMod],
   files: &mut Vec<InstalledModFile>,
 ) {
-  let mut pending = vec![root.to_path_buf()];
-  while let Some(directory) = pending.pop() {
-    let entries = match fs::read_dir(&directory) {
-      Ok(entries) => entries,
+  let entries = match fs::read_dir(root) {
+    Ok(entries) => entries,
+    Err(source) => {
+      files.push(InstalledModFile {
+        path: root.to_path_buf(),
+        location,
+        inspection: InstalledModInspection::Unreadable {
+          error: source.to_string(),
+        },
+      });
+      return;
+    }
+  };
+  for entry in entries {
+    let entry = match entry {
+      Ok(entry) => entry,
       Err(source) => {
         files.push(InstalledModFile {
-          path: directory,
+          path: root.to_path_buf(),
           location,
           inspection: InstalledModInspection::Unreadable {
             error: source.to_string(),
@@ -164,43 +176,26 @@ fn discover_location_files(
         continue;
       }
     };
-    for entry in entries {
-      let entry = match entry {
-        Ok(entry) => entry,
-        Err(source) => {
-          files.push(InstalledModFile {
-            path: directory.clone(),
-            location,
-            inspection: InstalledModInspection::Unreadable {
-              error: source.to_string(),
-            },
-          });
-          continue;
-        }
-      };
-      let path = entry.path();
-      let kind = match entry.file_type() {
-        Ok(kind) => kind,
-        Err(source) => {
-          files.push(InstalledModFile {
-            path,
-            location,
-            inspection: InstalledModInspection::Unreadable {
-              error: source.to_string(),
-            },
-          });
-          continue;
-        }
-      };
-      if kind.is_dir() {
-        pending.push(path);
-      } else if kind.is_file() && is_dll_path(&path) {
+    let path = entry.path();
+    let kind = match entry.file_type() {
+      Ok(kind) => kind,
+      Err(source) => {
         files.push(InstalledModFile {
-          path: path.clone(),
+          path,
           location,
-          inspection: inspect_mod_dll(path, catalogue),
+          inspection: InstalledModInspection::Unreadable {
+            error: source.to_string(),
+          },
         });
+        continue;
       }
+    };
+    if kind.is_file() && is_dll_path(&path) {
+      files.push(InstalledModFile {
+        path: path.clone(),
+        location,
+        inspection: inspect_mod_dll(path, catalogue),
+      });
     }
   }
 }
