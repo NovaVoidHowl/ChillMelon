@@ -72,7 +72,7 @@ pub struct InstalledModDiscoveryReport {
   pub missing_locations: Vec<MissingLocationIssue>,
 }
 
-/// Potentially duplicate discovered mods that appear to represent the same mod name.
+/// Potentially duplicate discovered mods that appear to represent the same mod.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InstalledModConflict {
   pub name: String,
@@ -138,7 +138,7 @@ pub fn discover_installed_mods(
   }
 
   files.sort_by(|left, right| left.path.cmp(&right.path));
-  let conflicts = detect_name_conflicts(&files);
+  let conflicts = detect_conflicts(&files);
   missing_locations.sort_by(|left, right| {
     left
       .location
@@ -153,33 +153,43 @@ pub fn discover_installed_mods(
   }
 }
 
-fn detect_name_conflicts(files: &[InstalledModFile]) -> Vec<InstalledModConflict> {
-  let mut by_name: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+fn detect_conflicts(files: &[InstalledModFile]) -> Vec<InstalledModConflict> {
+  #[derive(Eq, Ord, PartialEq, PartialOrd)]
+  enum Identity<'a> {
+    Catalogue(i64),
+    Name(&'a str),
+  }
 
+  let mut groups = BTreeMap::new();
   for file in files {
     let InstalledModInspection::Recognised(recognised) = &file.inspection else {
       continue;
     };
     for metadata in &recognised.metadata {
-      by_name
-        .entry(metadata.name.clone())
-        .or_default()
-        .insert(file.path.clone());
+      let name = metadata.name.as_str();
+      let identity = match recognised.catalogue_id {
+        Some(id) => Identity::Catalogue(id),
+        None => Identity::Name(name),
+      };
+      let (label, paths) = groups
+        .entry(identity)
+        .or_insert_with(|| (name, BTreeSet::new()));
+      // Pick a stable display name even when different aliases are discovered first.
+      *label = name.min(*label);
+      paths.insert(&file.path);
     }
   }
 
-  by_name
-    .into_iter()
-    .filter_map(|(name, paths)| {
-      if paths.len() < 2 {
-        return None;
-      }
-      Some(InstalledModConflict {
-        name,
-        paths: paths.into_iter().collect(),
-      })
+  let mut conflicts: Vec<_> = groups
+    .into_values()
+    .filter(|(_, paths)| paths.len() > 1)
+    .map(|(name, paths)| InstalledModConflict {
+      name: name.to_owned(),
+      paths: paths.into_iter().cloned().collect(),
     })
-    .collect()
+    .collect();
+  conflicts.sort_by(|a, b| a.name.cmp(&b.name));
+  conflicts
 }
 
 fn discover_location_files(

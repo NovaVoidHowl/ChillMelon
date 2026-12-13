@@ -1,5 +1,5 @@
 use chillmelon_core::{
-  CatalogueMatch, InstalledDllLocation, InstalledModInspection, MissingLocationKind,
+  CatalogueMatch, CatalogueMod, InstalledDllLocation, InstalledModInspection, MissingLocationKind,
   discover_installed_mods, parse_mod_catalogue,
 };
 use std::collections::BTreeMap;
@@ -33,45 +33,13 @@ fn file_name(path: &std::path::Path) -> String {
   path.file_name().unwrap().to_string_lossy().to_string()
 }
 
-#[test]
-fn discovers_and_classifies_installed_mod_dlls() {
-  let temp = tempfile::tempdir().unwrap();
-  let game = temp.path();
-  for path in ["Mods", "Mods/Retired", "Plugins", "Plugins/Retired"] {
-    fs::create_dir_all(game.join(path)).unwrap();
-  }
-  fs::create_dir_all(game.join("Mods/Desktop")).unwrap();
-
-  let compiled = decode_compiler_fixture();
-  fs::write(game.join("Mods/recognised.dll"), &compiled).unwrap();
-  fs::write(game.join("Plugins/duplicate.dll"), &compiled).unwrap();
-  fs::write(game.join("Mods/readme.txt"), b"not a dll").unwrap();
-  fs::write(game.join("Mods/Desktop/nested.dll"), &compiled).unwrap();
-
-  let mut unknown = compiled.clone();
-  replace_once(&mut unknown, b"Compiled Fixture", b"Unlisted Fixture");
-  fs::write(game.join("Plugins/Retired/unknown.dll"), &unknown).unwrap();
-
-  let mut ambiguous = compiled.clone();
-  replace_once(&mut ambiguous, b"Compiled Fixture", b"Conflict Fixture");
-  fs::write(game.join("Plugins/ambiguous.dll"), &ambiguous).unwrap();
-
-  let mut no_metadata = compiled.clone();
-  replace_once(
-    &mut no_metadata,
-    b"MelonInfoAttribute",
-    b"OtherInfoAttribute",
-  );
-  fs::write(game.join("Mods/Retired/no_metadata.dll"), &no_metadata).unwrap();
-
-  fs::write(game.join("Mods/invalid.dll"), b"not-a-dll").unwrap();
-
-  let catalogue = parse_mod_catalogue(
+fn fixture_catalogue() -> Vec<CatalogueMod> {
+  parse_mod_catalogue(
     r#"[
       {
         "_id": 10,
         "category": "Utilities",
-        "aliases": ["Compiled Alias"],
+        "aliases": ["Previous Fixture"],
         "versions": [{
           "_version": 1,
           "name": "Compiled Fixture",
@@ -115,8 +83,43 @@ fn discovers_and_classifies_installed_mod_dlls() {
       }
     ]"#,
   )
-  .unwrap();
+  .unwrap()
+}
 
+#[test]
+fn discovers_and_classifies_installed_mod_dlls() {
+  let temp = tempfile::tempdir().unwrap();
+  let game = temp.path();
+  for path in ["Mods", "Mods/Retired", "Plugins", "Plugins/Retired"] {
+    fs::create_dir_all(game.join(path)).unwrap();
+  }
+  fs::create_dir_all(game.join("Mods/Desktop")).unwrap();
+
+  let compiled = decode_compiler_fixture();
+  fs::write(game.join("Mods/recognised.dll"), &compiled).unwrap();
+  fs::write(game.join("Plugins/duplicate.dll"), &compiled).unwrap();
+  fs::write(game.join("Mods/readme.txt"), b"not a dll").unwrap();
+  fs::write(game.join("Mods/Desktop/nested.dll"), &compiled).unwrap();
+
+  let mut unknown = compiled.clone();
+  replace_once(&mut unknown, b"Compiled Fixture", b"Unlisted Fixture");
+  fs::write(game.join("Plugins/Retired/unknown.dll"), &unknown).unwrap();
+
+  let mut ambiguous = compiled.clone();
+  replace_once(&mut ambiguous, b"Compiled Fixture", b"Conflict Fixture");
+  fs::write(game.join("Plugins/ambiguous.dll"), &ambiguous).unwrap();
+
+  let mut no_metadata = compiled.clone();
+  replace_once(
+    &mut no_metadata,
+    b"MelonInfoAttribute",
+    b"OtherInfoAttribute",
+  );
+  fs::write(game.join("Mods/Retired/no_metadata.dll"), &no_metadata).unwrap();
+
+  fs::write(game.join("Mods/invalid.dll"), b"not-a-dll").unwrap();
+
+  let catalogue = fixture_catalogue();
   let report = discover_installed_mods(game, &catalogue);
   assert_eq!(report.missing_locations.len(), 2);
   assert!(report.missing_locations.iter().any(|issue| {
@@ -215,4 +218,48 @@ fn reports_missing_standard_locations() {
       .iter()
       .all(|kind| *kind == MissingLocationKind::Missing)
   );
+}
+
+#[test]
+fn groups_alias_and_current_name_by_unique_catalogue_id() {
+  let temp = tempfile::tempdir().unwrap();
+  let mods = temp.path().join("Mods");
+  fs::create_dir(&mods).unwrap();
+  let mut dll = decode_compiler_fixture();
+  fs::write(mods.join("current.dll"), &dll).unwrap();
+  replace_once(&mut dll, b"Compiled Fixture", b"Previous Fixture");
+  fs::write(mods.join("alias.dll"), &dll).unwrap();
+
+  let report = discover_installed_mods(temp.path(), &fixture_catalogue());
+  assert_eq!(report.conflicts.len(), 1);
+  assert_eq!(report.conflicts[0].name, "Compiled Fixture");
+  assert_eq!(
+    report.conflicts[0].paths,
+    [mods.join("alias.dll"), mods.join("current.dll")]
+  );
+}
+
+#[test]
+fn groups_ambiguous_and_unmatched_duplicates_by_name() {
+  let temp = tempfile::tempdir().unwrap();
+  let mods = temp.path().join("Mods");
+  fs::create_dir(&mods).unwrap();
+  let names = ["Conflict Fixture", "Unlisted Fixture"];
+  for name in names {
+    let mut dll = decode_compiler_fixture();
+    replace_once(&mut dll, b"Compiled Fixture", name.as_bytes());
+    for index in 1..=2 {
+      fs::write(mods.join(format!("{name}-{index}.dll")), &dll).unwrap();
+    }
+  }
+
+  let report = discover_installed_mods(temp.path(), &fixture_catalogue());
+  assert_eq!(report.conflicts.len(), names.len());
+  for (conflict, name) in report.conflicts.iter().zip(names) {
+    assert_eq!(conflict.name, name);
+    assert_eq!(
+      conflict.paths,
+      [1, 2].map(|i| mods.join(format!("{name}-{i}.dll")))
+    );
+  }
 }
