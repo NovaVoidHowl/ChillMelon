@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod catalogue;
 mod configuration;
 mod configuration_store;
 mod melon_metadata;
@@ -14,6 +15,9 @@ mod windows_storage_acl;
 #[cfg(windows)]
 mod windows_storage_path;
 
+pub use catalogue::{
+  ApprovalStatus, CatalogueMod, CatalogueParseError, CatalogueVersion, parse_mod_catalogue,
+};
 pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
 pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
 pub use melon_metadata::{
