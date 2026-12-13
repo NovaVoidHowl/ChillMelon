@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - investigate/windows-config-sharing
   pull_request:
 
 permissions:
