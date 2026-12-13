@@ -1,7 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use chillmelon_core::{ConfigurationError, ConfigurationStore, ConfigurationStoreError};
@@ -60,6 +60,50 @@ fn setup_marks_the_directory_hidden() {
       & 2,
     0
   );
+}
+
+#[cfg(windows)]
+#[test]
+fn update_reports_error_when_config_is_open_without_delete_sharing() {
+  use std::os::windows::fs::OpenOptionsExt;
+  use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+  use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let game_path = home.path().join("game");
+  game(&game_path);
+  let id = store.add_installation("Original", &game_path).unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  let original = fs::read(&path).unwrap();
+  let original_configuration = store.load().unwrap();
+
+  let handle = OpenOptions::new()
+    .read(true)
+    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+    .open(&path)
+    .unwrap();
+  let error = store.rename_installation(id, "Updated").unwrap_err();
+  match error {
+    ConfigurationStoreError::Io {
+      action,
+      path: error_path,
+      source,
+    } => {
+      println!("Windows configuration replacement error: {source}");
+      assert_eq!(action, "cannot replace configuration");
+      assert_eq!(error_path, path);
+      assert_eq!(source.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+    }
+    other => panic!("expected a Windows replacement error, got {other:?}"),
+  }
+  assert_eq!(fs::read(&path).unwrap(), original);
+  assert_eq!(store.load().unwrap(), original_configuration);
+
+  drop(handle);
+  store.rename_installation(id, "Updated").unwrap();
+  assert_eq!(store.load().unwrap().installations()[0].name(), "Updated");
 }
 
 #[test]
@@ -218,26 +262,78 @@ fn worker_add_installation() {
 }
 
 #[test]
+fn worker_for_wait_failure_test() {
+  let Some(home) = std::env::var_os("CHILLMELON_TEST_WAIT_HOME") else {
+    return;
+  };
+  if std::env::var_os("CHILLMELON_TEST_WAIT_FAIL").is_some() {
+    panic!("deliberate worker failure");
+  }
+  fs::write(Path::new(&home).join("worker-finished"), "finished").unwrap();
+}
+
+#[test]
+fn waits_for_remaining_workers_after_a_failure() {
+  let home = tempdir().unwrap();
+  let worker = || {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+      .args(["--exact", "worker_for_wait_failure_test"])
+      .env("CHILLMELON_TEST_WAIT_HOME", home.path());
+    command
+  };
+  let mut children = vec![
+    worker()
+      .env("CHILLMELON_TEST_WAIT_FAIL", "1")
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .spawn()
+      .unwrap(),
+    worker().spawn().unwrap(),
+  ];
+  let results = wait_for_workers(&mut children);
+  assert_eq!(results.len(), 2);
+  assert!(!results[0].as_ref().unwrap().success());
+  assert!(results[1].as_ref().unwrap().success());
+  assert!(home.path().join("worker-finished").exists());
+}
+
+fn wait_for_workers(children: &mut [Child]) -> Vec<std::io::Result<ExitStatus>> {
+  children.iter_mut().map(Child::wait).collect()
+}
+
+#[test]
 fn concurrent_processes_do_not_lose_additions() {
   let home = tempdir().unwrap();
   let store = ConfigurationStore::from_home(home.path());
   store.setup().unwrap();
-  let mut children = Vec::new();
   for index in 0..6 {
-    let name = format!("game-{index}");
-    game(&home.path().join(&name));
-    children.push(
-      Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "worker_add_installation"])
-        .env("CHILLMELON_TEST_HOME", home.path())
-        .env("CHILLMELON_TEST_NAME", name)
-        .spawn()
-        .unwrap(),
-    );
+    game(&home.path().join(format!("game-{index}")));
   }
-
-  for mut child in children {
-    assert!(child.wait().unwrap().success());
+  let executable = std::env::current_exe().unwrap();
+  let mut children = Vec::new();
+  let mut spawn_error = None;
+  for index in 0..6 {
+    match Command::new(&executable)
+      .args(["--exact", "worker_add_installation"])
+      .env("CHILLMELON_TEST_HOME", home.path())
+      .env("CHILLMELON_TEST_NAME", format!("game-{index}"))
+      .spawn()
+    {
+      Ok(child) => children.push(child),
+      Err(error) => {
+        spawn_error = Some(error);
+        break;
+      }
+    }
+  }
+  let results = wait_for_workers(&mut children);
+  assert!(
+    spawn_error.is_none(),
+    "failed to spawn worker: {spawn_error:?}"
+  );
+  for result in results {
+    assert!(result.unwrap().success());
   }
   let config = store.load().unwrap();
   assert_eq!(config.installations().len(), 6);
