@@ -303,7 +303,10 @@ fn classify_metadata_error(error: MelonMetadataError) -> InstalledModInspection 
   }
 }
 
-fn match_catalogue(catalogue: &[CatalogueMod], metadata: &[MelonMetadata]) -> CatalogueMatch {
+pub(crate) fn match_catalogue(
+  catalogue: &[CatalogueMod],
+  metadata: &[MelonMetadata],
+) -> CatalogueMatch {
   let mut ids = BTreeSet::new();
   for item in metadata {
     for entry in catalogue {

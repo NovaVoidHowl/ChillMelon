@@ -139,6 +139,21 @@ matched against catalogue version names and mod aliases; a catalogue ID is attac
 and ambiguous names are preserved and reported per file, and duplicate DLLs are kept as separate records with conflict
 entries by recognised mod name.
 
+Use `mod_state(&discovery, &refresh.catalogue)` to view each DLL alongside the supplied catalogue. The core checks
+names again against that snapshot. Each file keeps its inspection details and exact active, broken or retired location
+even when the catalogue disagrees. The report retains scan issues and conflicts. Entries without a unique installation
+appear in `catalogue_only`. Check `ambiguous_candidate` and scan issues before interpreting a missing match as absence.
+
+The report preserves original version strings and all per-version statuses. It reports a common status only when all
+versions agree, including missing or unrecognised values. The API has no verified rule for selecting the current
+release from multiple versions. Only a fresh, unique match with one metadata record and one catalogue version can
+yield a comparison. Both strings must be plain `major.minor.patch` with unsigned 64-bit decimal components and no
+leading zeroes. Other formats, including pre-releases, give an unknown relationship.
+
+The report retains the refresh outcome, including stale timestamps and errors. Stale data supports browsing with an
+unknown version relationship. An unavailable catalogue leaves local inspection results visible without a current
+match. No result authorises or performs file changes.
+
 Current unresolved questions are documented rather than guessed. Name matching currently uses exact string equality; any
 future case-folding or normalisation policy requires an explicit decision. Nested paths such as `Mods/Desktop/*.dll`
 are intentionally not treated as active mods. If symlink handling needs stricter or broader behaviour, that requires
