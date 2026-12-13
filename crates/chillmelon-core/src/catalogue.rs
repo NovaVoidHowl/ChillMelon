@@ -448,14 +448,20 @@ fn store_catalogue_cache(
     .map_err(|error| error.error)
 }
 
+fn catalogue_client_builder() -> reqwest::blocking::ClientBuilder {
+  reqwest::blocking::Client::builder().https_only(true)
+}
+
 fn fetch_https_body(url: &str) -> Result<String, RemoteFetchError> {
   if !url.starts_with("https://") {
     return Err(RemoteFetchError::unsupported_scheme(format!(
       "unsupported URL scheme for catalogue source: {url}"
     )));
   }
-  let response =
-    reqwest::blocking::get(url).map_err(|source| RemoteFetchError::request(source.to_string()))?;
+  let response = catalogue_client_builder()
+    .build()
+    .and_then(|client| client.get(url).send())
+    .map_err(|source| RemoteFetchError::request(source.to_string()))?;
   if !response.status().is_success() {
     return Err(RemoteFetchError::request(format!(
       "request failed with HTTP status {}",
@@ -465,4 +471,18 @@ fn fetch_https_body(url: &str) -> Result<String, RemoteFetchError> {
   response
     .text()
     .map_err(|source| RemoteFetchError::request(source.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+  #[test]
+  fn catalogue_client_rejects_plain_http_before_connecting() {
+    // Exercise the client directly, bypassing the initial URL check.
+    let client = super::catalogue_client_builder()
+      .no_proxy()
+      .build()
+      .unwrap();
+    let error = client.get("http://127.0.0.1:0/").send().unwrap_err();
+    assert!(error.is_builder(), "{error:?}");
+  }
 }
