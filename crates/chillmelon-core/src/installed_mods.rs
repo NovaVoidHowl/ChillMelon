@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -68,7 +68,15 @@ pub struct InstalledModFile {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InstalledModDiscoveryReport {
   pub files: Vec<InstalledModFile>,
+  pub conflicts: Vec<InstalledModConflict>,
   pub missing_locations: Vec<MissingLocationIssue>,
+}
+
+/// Potentially duplicate discovered mods that appear to represent the same mod name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledModConflict {
+  pub name: String,
+  pub paths: Vec<PathBuf>,
 }
 
 /// Static inspection outcome for one discovered DLL.
@@ -130,6 +138,7 @@ pub fn discover_installed_mods(
   }
 
   files.sort_by(|left, right| left.path.cmp(&right.path));
+  let conflicts = detect_name_conflicts(&files);
   missing_locations.sort_by(|left, right| {
     left
       .location
@@ -139,8 +148,38 @@ pub fn discover_installed_mods(
 
   InstalledModDiscoveryReport {
     files,
+    conflicts,
     missing_locations,
   }
+}
+
+fn detect_name_conflicts(files: &[InstalledModFile]) -> Vec<InstalledModConflict> {
+  let mut by_name: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+
+  for file in files {
+    let InstalledModInspection::Recognised(recognised) = &file.inspection else {
+      continue;
+    };
+    for metadata in &recognised.metadata {
+      by_name
+        .entry(metadata.name.clone())
+        .or_default()
+        .insert(file.path.clone());
+    }
+  }
+
+  by_name
+    .into_iter()
+    .filter_map(|(name, paths)| {
+      if paths.len() < 2 {
+        return None;
+      }
+      Some(InstalledModConflict {
+        name,
+        paths: paths.into_iter().collect(),
+      })
+    })
+    .collect()
 }
 
 fn discover_location_files(

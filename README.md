@@ -112,7 +112,8 @@ separately. A matching name and assembly reference is not proof of authenticity.
 
 Discovered files are reported individually as recognised, unreadable, malformed or unsupported. Recognised names are
 matched against catalogue version names and mod aliases; a catalogue ID is attached only for a unique match. Unmatched
-and ambiguous names are preserved and reported per file, and duplicate DLLs are kept as separate records.
+and ambiguous names are preserved and reported per file, and duplicate DLLs are kept as separate records with conflict
+entries by recognised mod name.
 
 Current unresolved questions are documented rather than guessed. Name matching currently uses exact string equality; any
 future case-folding or normalisation policy requires an explicit decision. Nested paths such as `Mods/Desktop/*.dll`

@@ -126,6 +126,12 @@ fn discovers_and_classifies_installed_mod_dlls() {
     issue.location == InstalledDllLocation::PluginsBroken
       && issue.kind == MissingLocationKind::Missing
   }));
+  assert_eq!(report.conflicts.len(), 1);
+  let conflict = &report.conflicts[0];
+  assert_eq!(conflict.name, "Compiled Fixture");
+  let mut conflict_files: Vec<_> = conflict.paths.iter().map(|path| file_name(path)).collect();
+  conflict_files.sort();
+  assert_eq!(conflict_files, vec!["duplicate.dll", "recognised.dll"]);
 
   let mut files = BTreeMap::new();
   for file in report.files {
@@ -197,6 +203,7 @@ fn reports_missing_standard_locations() {
   let report = discover_installed_mods(temp.path(), &[]);
 
   assert!(report.files.is_empty());
+  assert!(report.conflicts.is_empty());
   assert_eq!(report.missing_locations.len(), 6);
   let kinds: Vec<_> = report
     .missing_locations
