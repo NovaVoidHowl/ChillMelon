@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chillmelon_core::{
-  CatalogueRefreshState, FlagListRefreshError, FlagListRefreshState, MOD_CATALOGUE_URL,
-  MOD_FLAG_LIST_URL, RemoteFetchError, refresh_catalogue_with_fetcher_at,
+  CatalogueCacheError, CatalogueRefreshState, FlagListRefreshError, FlagListRefreshState,
+  MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL, RemoteFetchError, refresh_catalogue_with_fetcher_at,
 };
 
 fn test_time(seconds: u64) -> SystemTime {
@@ -274,4 +274,29 @@ fn last_flag_wins_even_when_the_catalogue_is_unavailable() {
     panic!("expected flags")
   };
   assert_eq!(flags.get(&42), Some(&-7));
+}
+
+#[test]
+fn fallback_rejects_an_out_of_range_cache_timestamp() {
+  let temporary = tempfile::tempdir().unwrap();
+  let cache = temporary.path().join("catalogue.json");
+  let payload = serde_json::json!({
+    "last_successful_refresh_unix_seconds": u64::MAX,
+    "response": fixture("catalogue-valid.json"),
+  });
+  fs::write(&cache, payload.to_string()).unwrap();
+
+  let result = refresh_catalogue_with_fetcher_at(&cache, test_time(100), |_| {
+    Err(RemoteFetchError::request("offline"))
+  });
+  assert!(matches!(
+    result.catalogue,
+    CatalogueRefreshState::Unavailable {
+      cache_error: Some(CatalogueCacheError::InvalidTimestamp {
+        seconds: u64::MAX,
+        ..
+      }),
+      ..
+    }
+  ));
 }

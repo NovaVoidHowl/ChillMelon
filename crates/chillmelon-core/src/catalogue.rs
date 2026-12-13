@@ -235,6 +235,10 @@ pub enum CatalogueCacheError {
     path: PathBuf,
     source: serde_json::Error,
   },
+  InvalidTimestamp {
+    path: PathBuf,
+    seconds: u64,
+  },
   InvalidCatalogue(CatalogueParseError),
 }
 
@@ -255,6 +259,11 @@ impl fmt::Display for CatalogueCacheError {
           path.display()
         )
       }
+      Self::InvalidTimestamp { path, seconds } => write!(
+        formatter,
+        "catalogue cache {} has an out-of-range refresh timestamp ({seconds} seconds since the Unix epoch)",
+        path.display()
+      ),
       Self::InvalidCatalogue(source) => write!(formatter, "invalid cached catalogue: {source}"),
     }
   }
@@ -265,6 +274,7 @@ impl Error for CatalogueCacheError {
     match self {
       Self::Io { source, .. } => Some(source),
       Self::Decode { source, .. } => Some(source),
+      Self::InvalidTimestamp { .. } => None,
       Self::InvalidCatalogue(source) => Some(source),
     }
   }
@@ -397,10 +407,16 @@ fn load_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCache
     })?;
   let mods =
     parse_mod_catalogue(&payload.response).map_err(CatalogueCacheError::InvalidCatalogue)?;
+  let seconds = payload.last_successful_refresh_unix_seconds;
+  let last_successful_refresh = UNIX_EPOCH
+    .checked_add(Duration::from_secs(seconds))
+    .ok_or_else(|| CatalogueCacheError::InvalidTimestamp {
+      path: path.to_path_buf(),
+      seconds,
+    })?;
   Ok(CatalogueSnapshot {
     mods,
-    last_successful_refresh: UNIX_EPOCH
-      + Duration::from_secs(payload.last_successful_refresh_unix_seconds),
+    last_successful_refresh,
   })
 }
 
