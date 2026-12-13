@@ -79,10 +79,15 @@ or unrecognised configuration is reported rather than overwritten.
 
 The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
 Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
-the change check cannot eliminate every race. The core also provides a read-only parser for the CVR Modding Group
-catalogue response. It validates required fields, preserves version metadata and unrecognised numeric approval
-statuses, and does not fetch or cache the catalogue. It does not enable mod installation or update workflows. The
-core can explicitly initialise and validate an empty SQLite
+the change check cannot eliminate every race. The core provides a parser and refresh path for the CVR Modding Group
+catalogue response. Refresh fetches over HTTPS, validates with the parser, and replaces the local cache only after
+successful validation by writing a temporary file and atomically replacing the cache file. If refresh fails, it
+reports the error and falls back to any valid cached catalogue as stale with its last successful refresh time; stale
+catalogue data is read-only and does not authorise mod installation or updates. If there is no valid cache, refresh
+reports the failure. The separate flag list is fetched independently so marker failures do not make a successful
+catalogue refresh appear to fail. The current refresh API treats the flag list as validated JSON without assigning
+field semantics yet; the exact marker schema and compatibility policy remain an open design question. The core can
+explicitly initialise and validate an empty SQLite
 database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.

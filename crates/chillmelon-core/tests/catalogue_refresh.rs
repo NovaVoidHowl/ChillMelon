@@ -13,8 +13,13 @@ fn test_time(seconds: u64) -> SystemTime {
 }
 
 fn fixture(path: &str) -> String {
-  fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(path))
-    .unwrap()
+  fs::read_to_string(
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("tests")
+      .join("fixtures")
+      .join(path),
+  )
+  .unwrap()
 }
 
 #[test]
@@ -73,7 +78,11 @@ fn refresh_reports_malformed_catalogue_response_when_no_cache_exists() {
       refresh_error,
       cache_error,
     } => {
-      assert!(refresh_error.to_string().contains("invalid catalogue response"));
+      assert!(
+        refresh_error
+          .to_string()
+          .contains("invalid catalogue response")
+      );
       assert!(cache_error.is_some());
     }
     other => panic!("expected unavailable catalogue, got {other:?}"),
@@ -171,7 +180,11 @@ fn refresh_reports_failure_when_cache_write_fails_and_no_cache_exists() {
       refresh_error,
       cache_error,
     } => {
-      assert!(refresh_error.to_string().contains("cannot replace catalogue cache"));
+      assert!(
+        refresh_error
+          .to_string()
+          .contains("cannot replace catalogue cache")
+      );
       assert!(cache_error.is_some());
     }
     other => panic!("expected unavailable catalogue, got {other:?}"),

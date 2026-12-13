@@ -149,12 +149,8 @@ pub struct CatalogueRefreshOutcome {
 /// A transport error when fetching a remote response.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RemoteFetchError {
-  Request {
-    detail: String,
-  },
-  UnsupportedScheme {
-    detail: String,
-  },
+  Request { detail: String },
+  UnsupportedScheme { detail: String },
 }
 
 impl RemoteFetchError {
@@ -187,10 +183,7 @@ impl Error for RemoteFetchError {}
 pub enum CatalogueRefreshError {
   Fetch(RemoteFetchError),
   Parse(CatalogueParseError),
-  CacheWrite {
-    path: PathBuf,
-    source: io::Error,
-  },
+  CacheWrite { path: PathBuf, source: io::Error },
 }
 
 impl fmt::Display for CatalogueRefreshError {
@@ -314,10 +307,7 @@ where
   let cache_path = cache_path.as_ref();
   let catalogue = refresh_catalogue_state(cache_path, refreshed_at, &mut fetcher);
   let flags = refresh_flag_state(&mut fetcher);
-  CatalogueRefreshOutcome {
-    catalogue,
-    flags,
-  }
+  CatalogueRefreshOutcome { catalogue, flags }
 }
 
 fn refresh_catalogue_state(
@@ -419,7 +409,10 @@ fn store_catalogue_cache(
   let mut temporary = tempfile::NamedTempFile::new_in(temporary_directory)?;
   temporary.write_all(serialised.as_bytes())?;
   temporary.as_file().sync_all()?;
-  temporary.persist(path).map(|_| ()).map_err(|error| error.error)
+  temporary
+    .persist(path)
+    .map(|_| ())
+    .map_err(|error| error.error)
 }
 
 fn fetch_https_body(url: &str) -> Result<String, RemoteFetchError> {
