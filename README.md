@@ -87,7 +87,9 @@ database, but does not yet store operations, manage recovery, or implement archi
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.
 
-The core also provides read-only DLL metadata extraction; it does not yet discover or match installed mods. It uses
+The core provides read-only installed-mod discovery and DLL metadata extraction. It scans `Mods`, `Plugins`, and their
+`Broken` and `Retired` subdirectories for `.dll` files, keeping each file path and location. Discovery is read-only:
+it does not download, move, install or remove files. It uses
 the MIT-licensed [`cildec` 0.1.0](https://crates.io/crates/cildec) to inspect PE and CLI metadata without loading or
 executing the DLL. It recognises assembly-level `MelonLoader.MelonInfoAttribute` and `MelonModInfoAttribute`
 referenced from an assembly named `MelonLoader`, with the `(Type, string, string, string, string)` constructor.
@@ -106,6 +108,15 @@ metadata identifiers are reported as malformed. Unresolvable constructor parents
 also make an unrelated attribute unsupported. Attribute values, including non-semantic and empty versions, are returned
 as encoded, without executing MelonLoader's constructor defaults. Multiple recognised attributes are returned
 separately. A matching name and assembly reference is not proof of authenticity.
+
+Discovered files are reported individually as recognised, unreadable, malformed or unsupported. Recognised names are
+matched against catalogue version names and mod aliases; a catalogue ID is attached only for a unique match. Unmatched
+and ambiguous names are preserved and reported per file, and duplicate DLLs are kept as separate records.
+
+Current unresolved questions are documented rather than guessed. Name matching currently uses exact string equality; any
+future case-folding or normalisation policy requires an explicit decision. Directory traversal currently recurses under
+the standard locations and does not follow symbolic links; if symlink handling needs stricter or broader behaviour,
+that also needs an explicit decision.
 
 Inspection limits input to 16 MiB, metadata streams to 32, the sum of declared table rows to 65,536, custom
 attributes to 8,192, local types to 4,096, individual attribute strings to 16 KiB, and total returned text to 1 MiB.

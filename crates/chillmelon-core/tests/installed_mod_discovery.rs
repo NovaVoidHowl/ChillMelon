@@ -137,7 +137,10 @@ fn discovers_and_classifies_installed_mod_dlls() {
   assert_eq!(recognised.metadata.len(), 1);
   assert_eq!(recognised.metadata[0].name, "Compiled Fixture");
   assert_eq!(recognised.catalogue_id, Some(10));
-  assert_eq!(recognised.catalogue_match, CatalogueMatch::Unique { id: 10 });
+  assert_eq!(
+    recognised.catalogue_match,
+    CatalogueMatch::Unique { id: 10 }
+  );
 
   let duplicate = files.get("duplicate.dll").unwrap();
   assert_eq!(duplicate.location, InstalledDllLocation::Plugins);
@@ -165,9 +168,7 @@ fn discovers_and_classifies_installed_mod_dlls() {
   assert_eq!(ambiguous.catalogue_id, None);
   assert_eq!(
     ambiguous.catalogue_match,
-    CatalogueMatch::Ambiguous {
-      ids: vec![11, 12],
-    }
+    CatalogueMatch::Ambiguous { ids: vec![11, 12] }
   );
 
   let unsupported = files.get("unsupported.dll").unwrap();
@@ -179,7 +180,10 @@ fn discovers_and_classifies_installed_mod_dlls() {
 
   let invalid = files.get("invalid.dll").unwrap();
   assert_eq!(invalid.location, InstalledDllLocation::Mods);
-  assert!(matches!(invalid.inspection, InstalledModInspection::Malformed { .. }));
+  assert!(matches!(
+    invalid.inspection,
+    InstalledModInspection::Malformed { .. }
+  ));
 }
 
 #[test]
@@ -194,5 +198,9 @@ fn reports_missing_standard_locations() {
     .iter()
     .map(|issue| issue.kind)
     .collect();
-  assert!(kinds.iter().all(|kind| *kind == MissingLocationKind::Missing));
+  assert!(
+    kinds
+      .iter()
+      .all(|kind| *kind == MissingLocationKind::Missing)
+  );
 }

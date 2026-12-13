@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 mod catalogue;
 mod configuration;
 mod configuration_store;
+mod installed_mods;
 mod melon_metadata;
 mod operation_store;
 mod steam;
@@ -20,6 +21,11 @@ pub use catalogue::{
 };
 pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
 pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
+pub use installed_mods::{
+  CatalogueMatch, InstalledDllLocation, InstalledModDiscoveryReport, InstalledModFile,
+  InstalledModInspection, MissingLocationIssue, MissingLocationKind, RecognisedInstalledMod,
+  discover_installed_mods,
+};
 pub use melon_metadata::{
   MelonMetadata, MelonMetadataError, extract_melon_metadata, read_melon_metadata,
   read_melon_metadata_file,
