@@ -55,6 +55,8 @@ and rollback outcome rather than reporting an interrupted or failed operation as
 
 ## Consequences
 
+- [ADR 0021](0021-configuration-and-operation-storage.md) selects SQLite for shared operation and recovery records;
+  cross-store coordination still needs a detailed design.
 - Design secure storage and cleanup for plans and operation results, including sensitive paths and error details.
   Plan expiry and result retention must not compromise the single-use apply guarantee or recovery records.
 - [ADR 0016](0016-local-service-api-details.md) defines the initial endpoints, response conventions, host validation

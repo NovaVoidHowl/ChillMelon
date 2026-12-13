@@ -38,6 +38,8 @@ than silently treating them as successful discovery.
 
 ## Consequences
 
+- [ADR 0021](0021-configuration-and-operation-storage.md) defines saved installation IDs, names and configuration
+  storage; discovery itself does not automatically add an installation.
 - `steamlocate` is an explicit exception to the preference for minimising dependencies: it provides cross-platform
   discovery and Steam library handling. It is MIT-licensed; its licence notice and the licences of its dependencies
   must be accounted for when distributing ChillMelon.

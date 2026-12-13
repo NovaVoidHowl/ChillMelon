@@ -1,15 +1,15 @@
 # ChillMelon
 
 > [!WARNING]
-> **Planning only — ChillMelon is not ready to use.**\
-> This project is still in the planning stage.\
+> **Early development — ChillMelon is not ready to use.**\
+> The project is in its initial implementation stage.\
 > It has no runnable application, builds or releases yet.
 
 ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
 to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
 Proton.
 
-[![Project status: planning](https://img.shields.io/badge/status-planning-orange)](https://github.com/NovaVoidHowl/ChillMelon)
+[![Project status: early development](https://img.shields.io/badge/status-early%20development-orange)](https://github.com/NovaVoidHowl/ChillMelon)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Issues](https://img.shields.io/github/issues/NovaVoidHowl/ChillMelon)](https://github.com/NovaVoidHowl/ChillMelon/issues)
 
@@ -50,13 +50,14 @@ The current plan includes:
 - Providing a desktop GUI, a CLI for automation and a separately started local service API, all using shared core
   behaviour and safety rules.
 
-These are goals, not implemented or released features.
+These are goals, not released features. The initial core can discover and validate Steam installations and provides
+configuration storage, but there is not yet a user interface for selecting or managing installations.
 
 ## Project Status
 
-**Planning stage.**\
-The repository currently contains project guidance and architecture decision records structure; it does not
-yet contain an application workspace or runnable code. There are no builds, packages or releases to download.
+**Early development.**\
+The repository contains an initial Rust core library and architecture decisions, but no runnable application.
+There are no builds, packages or releases to download.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
@@ -64,7 +65,107 @@ the current direction and remaining open questions; they are not user or install
 ## Architecture and Distribution
 
 The planned application uses Rust and [Iced](https://iced.rs/) for its desktop interface. A shared core is intended to
-serve separate GUI and CLI executables and a headless local service.
+serve separate GUI and CLI executables and a headless local service. The initial core provides read-only Steam
+discovery and checks for the expected game executable and data directory; it does not verify game file authenticity
+or completeness. Discovery reports individual scan errors alongside valid results. Discovery has been checked against
+one real Linux Steam installation; other layouts and Windows still need real-installation validation. On Linux, the
+Steam locator may omit inaccessible candidate Steam roots.
+
+The core can explicitly initialise `~/.chillmelon/config.yaml`, add validated installations, rename them and save a GUI
+selection. On Windows the directory is under the user's home directory and is marked hidden. Configuration access
+uses a separate operating-system lock; saves use a temporary file and atomic replacement. Names are trimmed and
+compared using full Unicode case folding, and saved paths are revalidated when selected. Existing invalid, unsupported
+or unrecognised configuration is reported rather than overwritten.
+
+The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
+Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
+the change check cannot eliminate every race. The core also provides a read-only parser for the CVR Modding Group
+catalogue response. It validates required fields, preserves version metadata and unrecognised numeric approval
+statuses, and does not fetch or cache the catalogue. It does not enable mod installation or update workflows. The
+core can explicitly initialise and validate an empty SQLite
+database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
+recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
+confirmation; creating one does not resolve interrupted work.
+
+The core also provides read-only DLL metadata extraction; it does not yet discover or match installed mods. It uses
+the MIT-licensed [`cildec` 0.1.0](https://crates.io/crates/cildec) to inspect PE and CLI metadata without loading or
+executing the DLL. It recognises assembly-level `MelonLoader.MelonInfoAttribute` and `MelonModInfoAttribute`
+referenced from an assembly named `MelonLoader`, with the `(Type, string, string, string, string)` constructor.
+The `System.Type` parameter must reference `mscorlib`, `System.Runtime`, `System.Private.CoreLib` or `netstandard`;
+these are simple-name checks, not authentication.
+The [upstream MelonInfo definition](https://github.com/LavaGang/MelonLoader/blob/5aff4d9d7c16ae153aad2f1035114dbc2713bf99/MelonLoader/Attributes/MelonInfoAttribute.cs)
+and [legacy definition](https://github.com/LavaGang/MelonLoader/blob/5aff4d9d7c16ae153aad2f1035114dbc2713bf99/MelonLoader/BackwardsCompatibility/Melon/MelonModInfoAttribute.cs)
+are the sources for these forms. The attribute blob layout and serialised strings follow
+[ECMA-335 II.23.3](https://github.com/stakx/ecma-335/blob/master/docs/ii.23.3-custom-attributes.md);
+compressed lengths follow [II.23.2](https://github.com/stakx/ecma-335/blob/master/docs/ii.23.2-blobs-and-signatures.md).
+Numeric version overloads, local Melon attribute definitions, named arguments and null name, version or author are
+reported as unsupported rather than guessed. Named arguments with primitive, string or `System.Type` values are
+checked for truncation before being reported unsupported. Complex named argument types are not fully decoded, so
+their later truncation may also be reported as unsupported. Invalid named argument types and short unterminated
+metadata identifiers are reported as malformed. Unresolvable constructor parents can
+also make an unrelated attribute unsupported. Attribute values, including non-semantic and empty versions, are returned
+as encoded, without executing MelonLoader's constructor defaults. Multiple recognised attributes are returned
+separately. A matching name and assembly reference is not proof of authenticity.
+
+Inspection limits input to 16 MiB, metadata streams to 32, the sum of declared table rows to 65,536, custom
+attributes to 8,192, local types to 4,096, individual attribute strings to 16 KiB, and total returned text to 1 MiB.
+Table row limits are checked before `cildec` verifies table sortedness. Strict metadata parsing and additional
+limits, including a shared 65,536-step local-constructor lookup budget, can reject otherwise usable DLLs.
+Only indices needed for extraction are checked; this is not a full assembly
+validator. The file API accepts an already-open regular file and a path for I/O error context; the caller controls
+opening and blocking. The reader API reads at most 16 MiB plus one byte, including from growing or non-regular
+streams. Neither API guarantees that a concurrent writer provides a consistent snapshot.
+
+Tests use generated metadata and a compiler-produced synthetic fixture, not real mods or a network service. The
+fixture sources are in `crates/chillmelon-core/tests/fixtures/`; `compiler_fixture.hex` stores its bytes in sparse
+32-byte chunks. To reproduce it offline from the repository root with .NET SDK 8.0.428 and reference pack 8.0.34
+installed at `/usr/share/dotnet`:
+
+```sh
+mkdir -p target/fixture-build
+CSC=/usr/share/dotnet/sdk/8.0.428/Roslyn/bincore/csc.dll
+REF=/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/8.0.34/ref/net8.0/System.Runtime.dll
+SRC=crates/chillmelon-core/tests/fixtures
+dotnet "$CSC" -nologo -noconfig -nostdlib -target:library -deterministic+ \
+  -reference:"$REF" -out:target/fixture-build/MelonLoader.dll "$SRC/melonloader.cs"
+dotnet "$CSC" -nologo -noconfig -nostdlib -target:library -deterministic+ \
+  -reference:"$REF" -reference:target/fixture-build/MelonLoader.dll \
+  -out:target/fixture-build/compiler_fixture.dll "$SRC/compiler_fixture.cs"
+python -c 'from pathlib import Path; b=Path("target/fixture-build/compiler_fixture.dll").read_bytes(); print(len(b)); print("\n".join(f"{i:x}:{b[i:i+32].hex()}" for i in range(0,len(b),32) if any(b[i:i+32])))'
+```
+
+The final command prints the fixture text for comparison; neither compilation nor tests execute the fixture DLL.
+
+On Linux, database initialisation refuses an application directory that is a symbolic link, is not owned by the
+effective user, or does not have `0700` permissions. Validation also checks ownership, permissions and links for the
+database and existing SQLite sidecars. Initialisation on both platforms refuses to replace or discard existing
+sidecars, which may contain recovery data. Linux checks each path component for trusted ownership and replacement
+permissions, and rejects symlinked ancestors; Windows holds directory handles without delete sharing during database
+setup and validation and rejects reparse-point ancestors. These guards target other unprivileged users, not malicious
+processes running as the same user or administrators. Windows setup and validation also check restricted directory,
+database and existing sidecar ACLs. Tightening an existing directory is a separate, explicitly confirmed action that
+can affect permissions on existing children and can partially succeed on failure.
+
+The empty-database bootstrap uses a guarded connection, restricts SQLite temporary storage to memory, and checks its
+live sidecars before committing. Database initialisation, validation and the writable-open check use a persistent
+operating-system lock file to coordinate ChillMelon processes. Stop external SQLite clients before accessing the
+database, as they do not honour this lock.
+
+The writable-open check refuses existing SQLite sidecars and WAL-mode databases, preserving possible recovery data. It
+checks the database identity and integrity before opening it for writing, then closes the connection and releases the
+lock. A successful check does not authorise a later write. This is not yet a general write or recovery API: recovery
+handling, allowed SQL, durability and crash recovery need further work. Sensitive operation and recovery records remain
+disabled until their protection is established and tested on both platforms.
+
+A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
+access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
+Windows runner. Impersonation, junction and concurrent-replacement tests also passed in subsequent Windows CI. The
+guarded-connection, writable-open and lock tests passed in Windows CI. An extension checking separate-user access to
+the lock file still requires a Windows CI run.
+
+The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
+ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
+bundled SQLite provides the database engine. Rustix supplies a safe Linux effective-user-ID query.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
@@ -72,11 +173,17 @@ Windows. These formats and platforms are not available yet and will require vali
 ## Contributing
 
 Contributions and planning discussions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and
-[PROJECTRULES.md](PROJECTRULES.md) before contributing. Since implementation has not started, contributions currently
-focus on project planning and documentation.
+[PROJECTRULES.md](PROJECTRULES.md) before contributing. The Rust workspace can be checked with `cargo fmt --all --check`,
+`cargo test --workspace --locked` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 
 To report a problem or suggest an idea, [open an issue](https://github.com/NovaVoidHowl/ChillMelon/issues). Please do
 not use issues to request support for installing or running ChillMelon yet.
+
+Pull requests are automatically labelled for changes to ADRs, the core crate, and other documentation. The label
+workflow uses `pull_request_target` without checking out or running pull request code. GitHub's Actions event policy
+must allow that event for the label workflow, and the workflow and its configuration must be on the default branch
+before they can run. The configured labels are removed when they no longer match, even if they were added manually;
+other labels are left unchanged.
 
 ## License
 
