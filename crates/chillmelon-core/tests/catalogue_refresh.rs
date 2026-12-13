@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chillmelon_core::{
-  CatalogueRefreshState, FlagListRefreshState, MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL,
-  RemoteFetchError, refresh_catalogue_with_fetcher_at,
+  CatalogueRefreshState, FlagListRefreshError, FlagListRefreshState, MOD_CATALOGUE_URL,
+  MOD_FLAG_LIST_URL, RemoteFetchError, refresh_catalogue_with_fetcher_at,
 };
 
 fn test_time(seconds: u64) -> SystemTime {
@@ -23,7 +23,7 @@ fn fixture(path: &str) -> String {
 }
 
 #[test]
-fn refresh_successfully_fetches_and_caches_catalogue_and_flags() {
+fn refresh_caches_catalogue_and_matches_raw_flags_by_mod_id() {
   let temporary = tempfile::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let refreshed_at = test_time(1_234_567);
@@ -40,16 +40,19 @@ fn refresh_successfully_fetches_and_caches_catalogue_and_flags() {
     Err(RemoteFetchError::unsupported_scheme("unexpected test URL"))
   });
 
-  match result.catalogue {
+  let id = match result.catalogue {
     CatalogueRefreshState::Fresh(snapshot) => {
       assert_eq!(snapshot.mods.len(), 1);
       assert_eq!(snapshot.last_successful_refresh, refreshed_at);
+      snapshot.mods[0].id
     }
     other => panic!("expected fresh catalogue, got {other:?}"),
-  }
+  };
   match result.flags {
     FlagListRefreshState::Fresh(flags) => {
-      assert_eq!(flags["42"]["label"], "Synthetic Marker");
+      assert_eq!(flags.get(&id), Some(&9876));
+      assert_eq!(flags.get(&17), Some(&1));
+      assert_eq!(flags.get(&99), None);
     }
     other => panic!("expected fresh flags, got {other:?}"),
   }
@@ -218,4 +221,57 @@ fn flag_list_failure_does_not_hide_successful_catalogue_refresh() {
   }
   assert_eq!(calls.get(MOD_CATALOGUE_URL), Some(&1));
   assert_eq!(calls.get(MOD_FLAG_LIST_URL), Some(&1));
+}
+
+#[test]
+fn malformed_flags_leave_a_fresh_cached_catalogue() {
+  for body in [
+    "[",
+    "null",
+    "{}",
+    "[[42,1]]",
+    r#"[{"_id":42,"flag":2147483648}]"#,
+    "[{}]",
+    r#"[{"_id":42}]"#,
+    r#"[{"flag":1}]"#,
+    r#"[{"_id":"42","flag":1}]"#,
+    r#"[{"_id":42,"flag":1.5}]"#,
+    r#"[{"_id":42,"flag":1},{"_id":17,"flag":null}]"#,
+  ] {
+    let temporary = tempfile::tempdir().unwrap();
+    let cache = temporary.path().join("catalogue.json");
+    let result = refresh_catalogue_with_fetcher_at(&cache, test_time(1), |url| {
+      Ok(match url {
+        MOD_CATALOGUE_URL => fixture("catalogue-valid.json"),
+        MOD_FLAG_LIST_URL => body.to_owned(),
+        _ => panic!("unexpected URL"),
+      })
+    });
+    assert!(matches!(result.catalogue, CatalogueRefreshState::Fresh(_)));
+    assert!(cache.is_file());
+    assert!(
+      matches!(
+        result.flags,
+        FlagListRefreshState::Unavailable(FlagListRefreshError::Parse(_))
+      ),
+      "{body}"
+    );
+  }
+}
+
+#[test]
+fn last_flag_wins_even_when_the_catalogue_is_unavailable() {
+  let temporary = tempfile::tempdir().unwrap();
+  let result =
+    refresh_catalogue_with_fetcher_at(temporary.path().join("cache"), test_time(1), |url| {
+      if url == MOD_FLAG_LIST_URL {
+        Ok(r#"[{"_id":42,"flag":1},{"_id":42,"flag":-7,"extra":true}]"#.into())
+      } else {
+        Err(RemoteFetchError::request("offline"))
+      }
+    });
+  let FlagListRefreshState::Fresh(flags) = result.flags else {
+    panic!("expected flags")
+  };
+  assert_eq!(flags.get(&42), Some(&-7));
 }

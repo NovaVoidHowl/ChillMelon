@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -10,8 +11,7 @@ use serde::{Deserialize, Serialize};
 /// The CVR Modding Group catalogue endpoint.
 pub const MOD_CATALOGUE_URL: &str = "https://api.cvrmg.com/v1/mods";
 /// The maintained assistant's separate marker list endpoint.
-pub const MOD_FLAG_LIST_URL: &str =
-  "https://gist.githubusercontent.com/Nirv-git/1963e20d855c401349820a93b4d2639b/raw";
+pub const MOD_FLAG_LIST_URL: &str = "https://gist.githubusercontent.com/Nirv-git/1963e20d855c401349820a93b4d2639b/raw/cvrModFlags.json";
 
 /// One mod entry from the CVR Modding Group catalogue.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -132,10 +132,21 @@ pub enum CatalogueRefreshState {
   },
 }
 
+#[derive(Deserialize)]
+struct FlagEntry {
+  #[serde(rename = "_id")]
+  id: i32,
+  flag: i32,
+  // Require JSON objects (Serde also accepts positional arrays for plain structs).
+  #[serde(flatten)]
+  _extra: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
 /// Outcome for loading the independent flag list.
 #[derive(Debug)]
 pub enum FlagListRefreshState {
-  Fresh(serde_json::Value),
+  /// Raw markers keyed by CatalogueMod::id. Only a fresh list can confirm absence.
+  Fresh(BTreeMap<i64, i32>),
   Unavailable(FlagListRefreshError),
 }
 
@@ -361,8 +372,14 @@ fn refresh_flag_state(
     Ok(response) => response,
     Err(source) => return FlagListRefreshState::Unavailable(FlagListRefreshError::Fetch(source)),
   };
-  match serde_json::from_str(&response) {
-    Ok(flags) => FlagListRefreshState::Fresh(flags),
+  match serde_json::from_str::<Vec<FlagEntry>>(&response) {
+    // Match CVRMelonAssistant's dictionary assignment for repeated IDs.
+    Ok(entries) => FlagListRefreshState::Fresh(
+      entries
+        .into_iter()
+        .map(|entry| (i64::from(entry.id), entry.flag))
+        .collect(),
+    ),
     Err(source) => FlagListRefreshState::Unavailable(FlagListRefreshError::Parse(source)),
   }
 }

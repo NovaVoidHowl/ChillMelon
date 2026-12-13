@@ -1,6 +1,10 @@
-{
-  "42": {
-    "label": "Synthetic Marker",
-    "colour": "amber"
+[
+  {
+    "_id": 17,
+    "flag": 1
+  },
+  {
+    "_id": 42,
+    "flag": 9876
   }
-}
+]

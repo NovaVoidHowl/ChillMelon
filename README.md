@@ -84,10 +84,18 @@ catalogue response. Refresh fetches over HTTPS, validates with the parser, and r
 successful validation by writing a temporary file and atomically replacing the cache file. If refresh fails, it
 reports the error and falls back to any valid cached catalogue as stale with its last successful refresh time; stale
 catalogue data is read-only and does not authorise mod installation or updates. If there is no valid cache, refresh
-reports the failure. The separate flag list is fetched independently so marker failures do not make a successful
-catalogue refresh appear to fail. The current refresh API treats the flag list as validated JSON without assigning
-field semantics yet; the exact marker schema and compatibility policy remain an open design question. The core can
-explicitly initialise and validate an empty SQLite
+reports the failure.
+
+The independent flag list follows CVRMelonAssistant's
+[FlagEntry model](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Classes/Mod.cs#L42-L46)
+and [ID matching](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Pages/Mods.xaml.cs#L177-L193).
+Each object in the array requires signed 32-bit integers `_id` and `flag`. The last entry for each ID wins.
+With `FlagListRefreshState::Fresh(flags)`, use `flags.get(&catalogue_mod.id)` to retrieve the raw marker, including
+unknown values. Only a missing key in a fresh list confirms absence. A failed request or any malformed entry makes
+markers unavailable and leaves the catalogue result and cache independent. The offline fixture uses invented values
+in the client format. Marker meanings remain unspecified.
+
+The core can explicitly initialise and validate an empty SQLite
 database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.
