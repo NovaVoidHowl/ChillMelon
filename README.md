@@ -79,10 +79,34 @@ or unrecognised configuration is reported rather than overwritten.
 
 The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
 Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
-the change check cannot eliminate every race. The core also provides a read-only parser for the CVR Modding Group
-catalogue response. It validates required fields, preserves version metadata and unrecognised numeric approval
-statuses, and does not fetch or cache the catalogue. It does not enable mod installation or update workflows. The
-core can explicitly initialise and validate an empty SQLite
+the change check cannot eliminate every race. The core provides a parser and refresh path for the CVR Modding Group
+catalogue response. Refresh fetches over HTTPS, validates with the parser, and replaces the local cache only after
+successful validation by writing a temporary file and atomically replacing the cache file. If refresh fails, it
+reports the error and falls back to any valid cached catalogue as stale with its last successful refresh time; stale
+catalogue data is read-only and does not authorise mod installation or updates. If there is no valid cache, refresh
+reports the failure.
+
+Refresh reads at most 16 MiB of catalogue data and 1 MiB of flag data, plus one byte to detect overflow even
+without a Content-Length header. An oversized catalogue triggers the usual stale-cache fallback. An oversized
+flag list makes markers unavailable without affecting the catalogue.
+
+Requests can overlap. Before fetching, cooperating processes reserve a sequence number in a `.sequence` file
+beside the cache. A persistent `.lock` file protects both reservation and cache replacement. The lock is released
+during network requests. If a later request has already saved a valid catalogue, the earlier caller receives that
+snapshot as stale with a `Superseded` refresh error. Failed requests do not prevent earlier successes from being
+saved. Refresh timestamps are for display only, so clock changes and equal timestamps cannot affect ordering.
+Older caches without sequence numbers remain readable.
+
+The independent flag list follows CVRMelonAssistant's
+[FlagEntry model](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Classes/Mod.cs#L42-L46)
+and [ID matching](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Pages/Mods.xaml.cs#L177-L193).
+Each object in the array requires signed 32-bit integers `_id` and `flag`. The last entry for each ID wins.
+With `FlagListRefreshState::Fresh(flags)`, use `flags.get(&catalogue_mod.id)` to retrieve the raw marker, including
+unknown values. Only a missing key in a fresh list confirms absence. A failed request or any malformed entry makes
+markers unavailable and leaves the catalogue result and cache independent. The offline fixture uses invented values
+in the client format. Marker meanings remain unspecified.
+
+The core can explicitly initialise and validate an empty SQLite
 database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.
