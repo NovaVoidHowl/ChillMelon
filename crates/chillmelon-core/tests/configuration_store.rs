@@ -64,8 +64,9 @@ fn setup_marks_the_directory_hidden() {
 
 #[cfg(windows)]
 #[test]
-fn update_reports_sharing_violation_without_changing_configuration() {
+fn update_reports_error_when_config_is_open_without_delete_sharing() {
   use std::os::windows::fs::OpenOptionsExt;
+  use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
   use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
   let home = tempdir().unwrap();
@@ -93,7 +94,7 @@ fn update_reports_sharing_violation_without_changing_configuration() {
       println!("Windows configuration replacement error: {source}");
       assert_eq!(action, "cannot replace configuration");
       assert_eq!(error_path, path);
-      assert_eq!(source.raw_os_error(), Some(32));
+      assert_eq!(source.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
     }
     other => panic!("expected a Windows replacement error, got {other:?}"),
   }
