@@ -2,11 +2,14 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+const CATALOGUE_LIMIT: usize = 16 * 1024 * 1024;
+const FLAG_LIMIT: usize = 1024 * 1024;
 
 /// The CVR Modding Group catalogue endpoint.
 pub const MOD_CATALOGUE_URL: &str = "https://api.cvrmg.com/v1/mods";
@@ -194,6 +197,7 @@ impl Error for RemoteFetchError {}
 pub enum CatalogueRefreshError {
   Fetch(RemoteFetchError),
   Parse(CatalogueParseError),
+  Superseded,
   CacheWrite { path: PathBuf, source: io::Error },
 }
 
@@ -202,6 +206,9 @@ impl fmt::Display for CatalogueRefreshError {
     match self {
       Self::Fetch(source) => write!(formatter, "cannot fetch catalogue: {source}"),
       Self::Parse(source) => source.fmt(formatter),
+      Self::Superseded => {
+        formatter.write_str("a newer or simultaneous refresh already updated the cache")
+      }
       Self::CacheWrite { path, source } => {
         write!(
           formatter,
@@ -218,6 +225,7 @@ impl Error for CatalogueRefreshError {
     match self {
       Self::Fetch(source) => Some(source),
       Self::Parse(source) => Some(source),
+      Self::Superseded => None,
       Self::CacheWrite { source, .. } => Some(source),
     }
   }
@@ -308,6 +316,8 @@ impl Error for FlagListRefreshError {
 #[derive(Debug, Deserialize, Serialize)]
 struct CachedCataloguePayload {
   last_successful_refresh_unix_seconds: u64,
+  #[serde(default)]
+  subsec_nanos: u32,
   response: String,
 }
 
@@ -326,9 +336,43 @@ where
   F: FnMut(&str) -> Result<String, RemoteFetchError>,
 {
   let cache_path = cache_path.as_ref();
+  // Apply the same limits to injected fetchers before parsing or caching.
+  let mut fetcher = |url: &str| {
+    let response = fetcher(url)?;
+    check_size(response.len(), response_limit(url))?;
+    Ok(response)
+  };
   let catalogue = refresh_catalogue_state(cache_path, refreshed_at, &mut fetcher);
   let flags = refresh_flag_state(&mut fetcher);
   CatalogueRefreshOutcome { catalogue, flags }
+}
+
+fn response_limit(url: &str) -> usize {
+  if url == MOD_FLAG_LIST_URL {
+    FLAG_LIMIT
+  } else {
+    CATALOGUE_LIMIT
+  }
+}
+
+fn check_size(size: usize, limit: usize) -> Result<(), RemoteFetchError> {
+  if size > limit {
+    return Err(RemoteFetchError::request(format!(
+      "response exceeds the {limit}-byte limit"
+    )));
+  }
+  Ok(())
+}
+
+fn read_response(reader: impl Read, limit: usize) -> Result<String, RemoteFetchError> {
+  // Content-Length may be absent. Probe one byte past the limit to detect truncation.
+  let mut bytes = Vec::new();
+  reader
+    .take(limit as u64 + 1)
+    .read_to_end(&mut bytes)
+    .map_err(|source| RemoteFetchError::request(source.to_string()))?;
+  check_size(bytes.len(), limit)?;
+  String::from_utf8(bytes).map_err(|source| RemoteFetchError::request(source.to_string()))
 }
 
 fn refresh_catalogue_state(
@@ -344,14 +388,23 @@ fn refresh_catalogue_state(
     Ok(mods) => mods,
     Err(source) => return fallback_to_cache(cache_path, CatalogueRefreshError::Parse(source)),
   };
-  if let Err(source) = store_catalogue_cache(cache_path, &response, refreshed_at) {
-    return fallback_to_cache(
-      cache_path,
-      CatalogueRefreshError::CacheWrite {
-        path: cache_path.to_path_buf(),
-        source,
-      },
-    );
+  match store_catalogue_cache(cache_path, &response, refreshed_at) {
+    Ok(Some(snapshot)) => {
+      return CatalogueRefreshState::Stale {
+        snapshot,
+        refresh_error: CatalogueRefreshError::Superseded,
+      };
+    }
+    Ok(None) => {}
+    Err(source) => {
+      return fallback_to_cache(
+        cache_path,
+        CatalogueRefreshError::CacheWrite {
+          path: cache_path.to_path_buf(),
+          source,
+        },
+      );
+    }
   }
   CatalogueRefreshState::Fresh(CatalogueSnapshot {
     mods,
@@ -410,6 +463,8 @@ fn load_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCache
   let seconds = payload.last_successful_refresh_unix_seconds;
   let last_successful_refresh = UNIX_EPOCH
     .checked_add(Duration::from_secs(seconds))
+    .filter(|_| payload.subsec_nanos < 1_000_000_000)
+    .and_then(|time| time.checked_add(Duration::from_nanos(payload.subsec_nanos.into())))
     .ok_or_else(|| CatalogueCacheError::InvalidTimestamp {
       path: path.to_path_buf(),
       seconds,
@@ -420,20 +475,38 @@ fn load_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCache
   })
 }
 
+// Return the winning snapshot if this request was overtaken.
 fn store_catalogue_cache(
   path: &Path,
   response: &str,
   refreshed_at: SystemTime,
-) -> Result<(), io::Error> {
+) -> io::Result<Option<CatalogueSnapshot>> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent)?;
   }
-  let last_successful_refresh_unix_seconds = refreshed_at
-    .duration_since(UNIX_EPOCH)
-    .unwrap_or_default()
-    .as_secs();
+  // Lock a stable sibling file: atomic replacement changes the cache file itself.
+  // Keep the handle alive through persist, and never unlink the lock file.
+  let mut lock_path = path.as_os_str().to_owned();
+  lock_path.push(".lock");
+  let lock = fs::OpenOptions::new()
+    .create(true)
+    .truncate(false)
+    .read(true)
+    .write(true)
+    .open(lock_path)?;
+  lock.lock()?;
+  match load_catalogue_cache(path) {
+    Ok(snapshot) if snapshot.last_successful_refresh >= refreshed_at => return Ok(Some(snapshot)),
+    Err(CatalogueCacheError::Io { source, .. }) if source.kind() != io::ErrorKind::NotFound => {
+      return Err(source);
+    }
+    // Missing, malformed or older snapshots can be replaced.
+    _ => {}
+  }
+  let elapsed = refreshed_at.duration_since(UNIX_EPOCH).unwrap_or_default();
   let payload = CachedCataloguePayload {
-    last_successful_refresh_unix_seconds,
+    last_successful_refresh_unix_seconds: elapsed.as_secs(),
+    subsec_nanos: elapsed.subsec_nanos(),
     response: response.to_owned(),
   };
   let serialised = serde_json::to_string(&payload)
@@ -444,7 +517,7 @@ fn store_catalogue_cache(
   temporary.as_file().sync_all()?;
   temporary
     .persist(path)
-    .map(|_| ())
+    .map(|_| None)
     .map_err(|error| error.error)
 }
 
@@ -468,13 +541,12 @@ fn fetch_https_body(url: &str) -> Result<String, RemoteFetchError> {
       response.status()
     )));
   }
-  response
-    .text()
-    .map_err(|source| RemoteFetchError::request(source.to_string()))
+  read_response(response, response_limit(url))
 }
 
 #[cfg(test)]
 mod tests {
+  use super::read_response;
   #[test]
   fn catalogue_client_rejects_plain_http_before_connecting() {
     // Exercise the client directly, bypassing the initial URL check.
@@ -484,5 +556,13 @@ mod tests {
       .unwrap();
     let error = client.get("http://127.0.0.1:0/").send().unwrap_err();
     assert!(error.is_builder(), "{error:?}");
+  }
+
+  #[test]
+  fn response_reader_stops_after_one_excess_byte() {
+    let mut input = &b"abcdefgh"[..];
+    assert!(read_response(&mut input, 4).is_err());
+    assert_eq!(input, b"fgh");
+    assert_eq!(read_response(input, 3).unwrap(), "fgh");
   }
 }

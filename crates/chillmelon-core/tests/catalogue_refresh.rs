@@ -4,8 +4,9 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chillmelon_core::{
-  CatalogueCacheError, CatalogueRefreshState, FlagListRefreshError, FlagListRefreshState,
-  MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL, RemoteFetchError, refresh_catalogue_with_fetcher_at,
+  CatalogueCacheError, CatalogueRefreshError, CatalogueRefreshState, FlagListRefreshError,
+  FlagListRefreshState, MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL, RemoteFetchError,
+  refresh_catalogue_with_fetcher_at,
 };
 
 fn test_time(seconds: u64) -> SystemTime {
@@ -299,4 +300,91 @@ fn fallback_rejects_an_out_of_range_cache_timestamp() {
       ..
     }
   ));
+}
+
+#[test]
+fn oversized_responses_fail_independently() {
+  let temporary = tempfile::tempdir().unwrap();
+  let cache = temporary.path().join("catalogue.json");
+  let first = refresh_catalogue_with_fetcher_at(&cache, test_time(1), |url| {
+    if url == MOD_CATALOGUE_URL {
+      Ok(fixture("catalogue-valid.json"))
+    } else {
+      Ok(format!("[]{}", " ".repeat(1024 * 1024)))
+    }
+  });
+  assert!(matches!(first.catalogue, CatalogueRefreshState::Fresh(_)));
+  let FlagListRefreshState::Unavailable(FlagListRefreshError::Fetch(error)) = first.flags else {
+    panic!("expected oversized flag response");
+  };
+  assert!(error.to_string().contains("exceeds"));
+  let before = fs::read(&cache).unwrap();
+  let second = refresh_catalogue_with_fetcher_at(&cache, test_time(2), |url| {
+    if url == MOD_CATALOGUE_URL {
+      Ok(format!("[]{}", " ".repeat(16 * 1024 * 1024)))
+    } else {
+      Ok("[]".into())
+    }
+  });
+  let CatalogueRefreshState::Stale {
+    snapshot,
+    refresh_error,
+  } = second.catalogue
+  else {
+    panic!("expected stale catalogue");
+  };
+  assert!(refresh_error.to_string().contains("exceeds"));
+  assert_eq!(snapshot.last_successful_refresh, test_time(1));
+  assert_eq!(fs::read(cache).unwrap(), before);
+  assert!(matches!(second.flags, FlagListRefreshState::Fresh(_)));
+}
+
+#[test]
+fn older_refresh_cannot_replace_newer_process_result() {
+  const CHILD_CACHE: &str = "CHILLMELON_TEST_CHILD_CACHE";
+  let newer = test_time(10) + Duration::from_millis(700);
+  if let Some(cache) = std::env::var_os(CHILD_CACHE) {
+    let result = refresh_catalogue_with_fetcher_at(cache, newer, |url| {
+      if url == MOD_CATALOGUE_URL {
+        Ok(fixture("catalogue-valid.json"))
+      } else {
+        Ok("[]".into())
+      }
+    });
+    assert!(matches!(result.catalogue, CatalogueRefreshState::Fresh(_)));
+    return;
+  }
+
+  let temporary = tempfile::tempdir().unwrap();
+  let cache = temporary.path().join("catalogue.json");
+  let older = test_time(10) + Duration::from_millis(100);
+  let late = refresh_catalogue_with_fetcher_at(&cache, older, |url| {
+    if url == MOD_CATALOGUE_URL {
+      let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+          "--exact",
+          "older_refresh_cannot_replace_newer_process_result",
+        ])
+        .env(CHILD_CACHE, &cache)
+        .status()
+        .unwrap();
+      assert!(status.success());
+    }
+    Ok("[]".into())
+  });
+  assert!(matches!(
+    late.catalogue,
+    CatalogueRefreshState::Stale {
+      refresh_error: CatalogueRefreshError::Superseded,
+      ..
+    }
+  ));
+  let offline = refresh_catalogue_with_fetcher_at(&cache, test_time(11), |_| {
+    Err(RemoteFetchError::request("offline"))
+  });
+  let CatalogueRefreshState::Stale { snapshot, .. } = offline.catalogue else {
+    panic!("expected cached catalogue");
+  };
+  assert_eq!(snapshot.last_successful_refresh, newer);
+  assert_eq!(snapshot.mods[0].id, 42);
 }

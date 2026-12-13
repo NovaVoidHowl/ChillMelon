@@ -86,6 +86,15 @@ reports the error and falls back to any valid cached catalogue as stale with its
 catalogue data is read-only and does not authorise mod installation or updates. If there is no valid cache, refresh
 reports the failure.
 
+Refresh reads at most 16 MiB of catalogue data and 1 MiB of flag data, plus one byte to detect overflow even
+without a Content-Length header. An oversized catalogue triggers the usual stale-cache fallback. An oversized
+flag list makes markers unavailable without affecting the catalogue.
+
+Requests can overlap. Cooperating processes use a persistent `.lock` file beside the cache to serialise the
+timestamp comparison and atomic replacement. Refresh start times include subsecond precision. Older cache files
+with whole seconds remain readable. If a valid cache already has an equal or later start time, the first saved
+result wins and the caller receives that cached snapshot as stale with a `Superseded` refresh error.
+
 The independent flag list follows CVRMelonAssistant's
 [FlagEntry model](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Classes/Mod.cs#L42-L46)
 and [ID matching](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Pages/Mods.xaml.cs#L177-L193).
