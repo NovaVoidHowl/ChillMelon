@@ -31,6 +31,9 @@ jobs:
         run: cargo build --workspace --locked
       - name: Run tests
         run: cargo test --workspace --locked
+      - name: Report Windows configuration sharing error
+        if: matrix.os == 'windows-latest'
+        run: cargo test -p chillmelon-core --test configuration_store --locked update_reports_error_when_config_is_open_without_delete_sharing -- --exact --nocapture
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
