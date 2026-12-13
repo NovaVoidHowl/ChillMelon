@@ -90,10 +90,12 @@ Refresh reads at most 16 MiB of catalogue data and 1 MiB of flag data, plus one 
 without a Content-Length header. An oversized catalogue triggers the usual stale-cache fallback. An oversized
 flag list makes markers unavailable without affecting the catalogue.
 
-Requests can overlap. Cooperating processes use a persistent `.lock` file beside the cache to serialise the
-timestamp comparison and atomic replacement. Refresh start times include subsecond precision. Older cache files
-with whole seconds remain readable. If a valid cache already has an equal or later start time, the first saved
-result wins and the caller receives that cached snapshot as stale with a `Superseded` refresh error.
+Requests can overlap. Before fetching, cooperating processes reserve a sequence number in a `.sequence` file
+beside the cache. A persistent `.lock` file protects both reservation and cache replacement. The lock is released
+during network requests. If a later request has already saved a valid catalogue, the earlier caller receives that
+snapshot as stale with a `Superseded` refresh error. Failed requests do not prevent earlier successes from being
+saved. Refresh timestamps are for display only, so clock changes and equal timestamps cannot affect ordering.
+Older caches without sequence numbers remain readable.
 
 The independent flag list follows CVRMelonAssistant's
 [FlagEntry model](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Classes/Mod.cs#L42-L46)

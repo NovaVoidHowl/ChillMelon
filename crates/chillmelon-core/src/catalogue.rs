@@ -206,9 +206,7 @@ impl fmt::Display for CatalogueRefreshError {
     match self {
       Self::Fetch(source) => write!(formatter, "cannot fetch catalogue: {source}"),
       Self::Parse(source) => source.fmt(formatter),
-      Self::Superseded => {
-        formatter.write_str("a newer or simultaneous refresh already updated the cache")
-      }
+      Self::Superseded => formatter.write_str("a later refresh already updated the cache"),
       Self::CacheWrite { path, source } => {
         write!(
           formatter,
@@ -315,6 +313,8 @@ impl Error for FlagListRefreshError {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct CachedCataloguePayload {
+  #[serde(default)]
+  generation: u64,
   last_successful_refresh_unix_seconds: u64,
   #[serde(default)]
   subsec_nanos: u32,
@@ -380,6 +380,11 @@ fn refresh_catalogue_state(
   refreshed_at: SystemTime,
   fetcher: &mut impl FnMut(&str) -> Result<String, RemoteFetchError>,
 ) -> CatalogueRefreshState {
+  // Reserve before fetching, then release the lock for the entire network request.
+  let generation = match reserve_generation(cache_path) {
+    Ok(generation) => generation,
+    Err(source) => return cache_write_failure(cache_path, source),
+  };
   let response = match fetcher(MOD_CATALOGUE_URL) {
     Ok(response) => response,
     Err(source) => return fallback_to_cache(cache_path, CatalogueRefreshError::Fetch(source)),
@@ -388,7 +393,7 @@ fn refresh_catalogue_state(
     Ok(mods) => mods,
     Err(source) => return fallback_to_cache(cache_path, CatalogueRefreshError::Parse(source)),
   };
-  match store_catalogue_cache(cache_path, &response, refreshed_at) {
+  match store_catalogue_cache(cache_path, &response, refreshed_at, generation) {
     Ok(Some(snapshot)) => {
       return CatalogueRefreshState::Stale {
         snapshot,
@@ -396,15 +401,7 @@ fn refresh_catalogue_state(
       };
     }
     Ok(None) => {}
-    Err(source) => {
-      return fallback_to_cache(
-        cache_path,
-        CatalogueRefreshError::CacheWrite {
-          path: cache_path.to_path_buf(),
-          source,
-        },
-      );
-    }
+    Err(source) => return cache_write_failure(cache_path, source),
   }
   CatalogueRefreshState::Fresh(CatalogueSnapshot {
     mods,
@@ -412,12 +409,22 @@ fn refresh_catalogue_state(
   })
 }
 
+fn cache_write_failure(path: &Path, source: io::Error) -> CatalogueRefreshState {
+  fallback_to_cache(
+    path,
+    CatalogueRefreshError::CacheWrite {
+      path: path.to_path_buf(),
+      source,
+    },
+  )
+}
+
 fn fallback_to_cache(
   cache_path: &Path,
   refresh_error: CatalogueRefreshError,
 ) -> CatalogueRefreshState {
   match load_catalogue_cache(cache_path) {
-    Ok(snapshot) => CatalogueRefreshState::Stale {
+    Ok((_, snapshot)) => CatalogueRefreshState::Stale {
       snapshot,
       refresh_error,
     },
@@ -447,7 +454,7 @@ fn refresh_flag_state(
   }
 }
 
-fn load_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCacheError> {
+fn load_catalogue_cache(path: &Path) -> Result<(u64, CatalogueSnapshot), CatalogueCacheError> {
   let text = fs::read_to_string(path).map_err(|source| CatalogueCacheError::Io {
     action: "cannot read catalogue cache",
     path: path.to_path_buf(),
@@ -469,18 +476,16 @@ fn load_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCache
       path: path.to_path_buf(),
       seconds,
     })?;
-  Ok(CatalogueSnapshot {
-    mods,
-    last_successful_refresh,
-  })
+  Ok((
+    payload.generation,
+    CatalogueSnapshot {
+      mods,
+      last_successful_refresh,
+    },
+  ))
 }
 
-// Return the winning snapshot if this request was overtaken.
-fn store_catalogue_cache(
-  path: &Path,
-  response: &str,
-  refreshed_at: SystemTime,
-) -> io::Result<Option<CatalogueSnapshot>> {
+fn lock_cache(path: &Path) -> io::Result<fs::File> {
   if let Some(parent) = path.parent() {
     fs::create_dir_all(parent)?;
   }
@@ -495,8 +500,51 @@ fn store_catalogue_cache(
     .write(true)
     .open(lock_path)?;
   lock.lock()?;
+  Ok(lock)
+}
+
+// The counter covers in-flight requests too. Only successful writes advance the
+// generation in the catalogue, so a failed newer request cannot suppress a success.
+fn reserve_generation(path: &Path) -> io::Result<u64> {
+  let _lock = lock_cache(path)?;
+  let mut counter = path.as_os_str().to_owned();
+  counter.push(".sequence");
+  let counter = PathBuf::from(counter);
+  let previous = match fs::File::open(&counter) {
+    Ok(mut file) => {
+      let mut bytes = [0; 8];
+      file.read_exact(&mut bytes)?;
+      u64::from_le_bytes(bytes)
+    }
+    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+      // Recover from a removed counter and accept pre-generation caches.
+      match load_catalogue_cache(path) {
+        Ok((generation, _)) => generation,
+        Err(CatalogueCacheError::Io { source, .. }) if source.kind() != io::ErrorKind::NotFound => {
+          return Err(source);
+        }
+        Err(_) => 0,
+      }
+    }
+    Err(error) => return Err(error),
+  };
+  let next = previous
+    .checked_add(1)
+    .ok_or_else(|| io::Error::other("catalogue refresh sequence exhausted"))?;
+  replace_file(&counter, &next.to_le_bytes())?;
+  Ok(next)
+}
+
+// Return the winning snapshot if this request was overtaken.
+fn store_catalogue_cache(
+  path: &Path,
+  response: &str,
+  refreshed_at: SystemTime,
+  generation: u64,
+) -> io::Result<Option<CatalogueSnapshot>> {
+  let _lock = lock_cache(path)?;
   match load_catalogue_cache(path) {
-    Ok(snapshot) if snapshot.last_successful_refresh >= refreshed_at => return Ok(Some(snapshot)),
+    Ok((saved, snapshot)) if saved >= generation => return Ok(Some(snapshot)),
     Err(CatalogueCacheError::Io { source, .. }) if source.kind() != io::ErrorKind::NotFound => {
       return Err(source);
     }
@@ -505,19 +553,25 @@ fn store_catalogue_cache(
   }
   let elapsed = refreshed_at.duration_since(UNIX_EPOCH).unwrap_or_default();
   let payload = CachedCataloguePayload {
+    generation,
     last_successful_refresh_unix_seconds: elapsed.as_secs(),
     subsec_nanos: elapsed.subsec_nanos(),
     response: response.to_owned(),
   };
   let serialised = serde_json::to_string(&payload)
     .map_err(|source| io::Error::other(format!("cannot encode catalogue cache: {source}")))?;
+  replace_file(path, serialised.as_bytes())?;
+  Ok(None)
+}
+
+fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
   let temporary_directory = path.parent().unwrap_or_else(|| Path::new("."));
   let mut temporary = tempfile::NamedTempFile::new_in(temporary_directory)?;
-  temporary.write_all(serialised.as_bytes())?;
+  temporary.write_all(bytes)?;
   temporary.as_file().sync_all()?;
   temporary
     .persist(path)
-    .map(|_| None)
+    .map(|_| ())
     .map_err(|error| error.error)
 }
 

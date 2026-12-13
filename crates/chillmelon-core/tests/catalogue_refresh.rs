@@ -357,7 +357,7 @@ fn older_refresh_cannot_replace_newer_process_result() {
 
   let temporary = tempfile::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
-  let older = test_time(10) + Duration::from_millis(100);
+  let older = test_time(20) + Duration::from_millis(100);
   let late = refresh_catalogue_with_fetcher_at(&cache, older, |url| {
     if url == MOD_CATALOGUE_URL {
       let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -387,4 +387,64 @@ fn older_refresh_cannot_replace_newer_process_result() {
   };
   assert_eq!(snapshot.last_successful_refresh, newer);
   assert_eq!(snapshot.mods[0].id, 42);
+}
+
+#[test]
+fn later_refresh_wins_after_clock_moves_backwards() {
+  let temporary = tempfile::tempdir().unwrap();
+  let cache = temporary.path().join("catalogue.json");
+  let first = refresh_catalogue_with_fetcher_at(&cache, test_time(200), |_| Ok("[]".into()));
+  assert!(matches!(first.catalogue, CatalogueRefreshState::Fresh(_)));
+  let second = refresh_catalogue_with_fetcher_at(&cache, test_time(100), |url| {
+    if url == MOD_CATALOGUE_URL {
+      Ok(fixture("catalogue-valid.json"))
+    } else {
+      Ok("[]".into())
+    }
+  });
+  assert!(matches!(second.catalogue, CatalogueRefreshState::Fresh(_)));
+  let offline = refresh_catalogue_with_fetcher_at(&cache, test_time(101), |_| {
+    Err(RemoteFetchError::request("offline"))
+  });
+  let CatalogueRefreshState::Stale { snapshot, .. } = offline.catalogue else {
+    panic!("expected the second catalogue");
+  };
+  assert_eq!(snapshot.last_successful_refresh, test_time(100));
+  assert_eq!(snapshot.mods[0].id, 42);
+}
+
+#[test]
+fn overlapping_refreshes_with_equal_times_commit_in_request_order() {
+  let temporary = tempfile::tempdir().unwrap();
+  let cache = temporary.path().join("catalogue.json");
+  let (started, waiting) = std::sync::mpsc::channel();
+  let (release, resume) = std::sync::mpsc::channel();
+  let timeout = Duration::from_secs(10);
+  std::thread::scope(|scope| {
+    let path = &cache;
+    let first = scope.spawn(move || {
+      refresh_catalogue_with_fetcher_at(path, test_time(1), |url| {
+        if url == MOD_CATALOGUE_URL {
+          started.send(()).unwrap();
+          resume.recv_timeout(timeout).unwrap();
+        }
+        Ok("[]".into())
+      })
+    });
+    let mut first = Some(first);
+    waiting.recv_timeout(timeout).unwrap();
+    let second = refresh_catalogue_with_fetcher_at(path, test_time(1), |url| {
+      if url == MOD_CATALOGUE_URL {
+        release.send(()).unwrap();
+        assert!(matches!(
+          first.take().unwrap().join().unwrap().catalogue,
+          CatalogueRefreshState::Fresh(_)
+        ));
+        Ok(fixture("catalogue-valid.json"))
+      } else {
+        Ok("[]".into())
+      }
+    });
+    assert!(matches!(second.catalogue, CatalogueRefreshState::Fresh(_)));
+  });
 }
