@@ -51,6 +51,12 @@ disposal. Memory-backed temporary storage does not cover rollback journals. [SQL
 
 ### Guarded recovery and lock lifetime
 
+Defer automated recovery of the original SQLite database beyond the initial release. Protected, explicitly requested
+copy-only diagnosis is a candidate for the initial release, subject to a reviewed capture, privacy and retention
+design. Diagnosis must not alter or promote over the original file set or claim that a successful SQLite open proves
+the pair is correct. The steps below describe a possible future recovery path, not permission to implement it now.
+These decisions concern SQLite storage and do not weaken the game-file backup and recovery requirements of ADR 0009.
+
 1. Use a distinct, explicitly invoked recovery path. Acquire the stable exclusive `operations.lock`, retain the
    platform path guards and require external clients to be stopped. Take a guarded inventory of the main file and
    sidecars before the first SQLite access that could read the pager. Verify protected paths, ownership, file type,
@@ -62,6 +68,8 @@ disposal. Memory-backed temporary storage does not cover rollback journals. [SQL
    neither implement page replay nor treat SQLite's willingness to open a pair as proof of its provenance. Where
    identity or schema cannot be trusted before rollback, investigate only on a protected working copy of the
    quiescent pair under a reviewed evidence procedure. Keep the originals intact when eligibility remains unclear.
+   A store UUID alone cannot establish that a journal belongs to a particular interrupted transaction; investigate
+   independent transaction-specific evidence and its crash ordering before relying on it.
    [SQLite hot-journal handling](https://sqlite.org/lockingv3.html),
    [SQLite on mismatched journals](https://sqlite.org/howtocorrupt.html)
 3. For an eligible case, let the bundled SQLite pager perform rollback through a guarded read/write connection
@@ -96,8 +104,12 @@ outside it.
 For inspection, a future supported export can provide a protected, consistent SQLite snapshot from a healthy store.
 A raw capture of a recovery candidate needs a verified quiescent source and the matching database and sidecars.
 Treat that capture as evidence and protect, verify and synchronise it before relying on it. An online snapshot and
-raw crash evidence have different purposes. Copying only the main file from a live store can lose data. The evidence
-location, retention, copy publication and consent policy remain open. [SQLite Backup API](https://sqlite.org/backup.html),
+raw crash evidence have different purposes. Copying only the main file from a live store can lose data.
+Keep unresolved evidence until the user explicitly chooses to delete it after being informed of the consequences.
+Never silently or automatically delete unresolved evidence to enforce a quota; stop new captures and report the
+limit instead. Deleting evidence does not resolve an interrupted operation or clear its block. The evidence location,
+quota, resolved-evidence retention, copy publication and consent details remain open.
+[SQLite Backup API](https://sqlite.org/backup.html),
 [SQLite on copying live stores](https://sqlite.org/howtocorrupt.html)
 
 ### Durability and ordering
@@ -127,13 +139,15 @@ Record the OS, mount or volume options, SQLite build and VFS, and the device, co
 assumptions. Require reliable locking and flushes through the storage stack. Network shares, synchronised folders,
 removable storage, and unqualified filesystems or drivers remain outside initial support. Define how to detect or
 document exclusions that cannot be identified reliably. A platform may remain blocked while the other qualifies.
+Qualify Linux and Windows independently against the same safety requirements, using platform-specific tests because
+their filesystems and SQLite VFS implementations have different durability behaviour.
 
 ### Failure handling and database loss
 
 | Observation | Proposed handling |
 | --- | --- |
 | No sidecars, supported clean store | Use the normal guarded path. A successful check applies only to the current access. |
-| Eligible paired hot rollback journal | Permit the guarded SQLite recovery path, revalidate, and surface that application review may still be needed. A second recovery attempt must be safe after interruption. |
+| Eligible paired hot rollback journal | Preserve the originals for now. A future guarded SQLite recovery path must revalidate and surface any need for application review; a second attempt must be safe after interruption. |
 | Unexpected WAL, SHM, cold, malformed or mismatched journal, super-journal, links or unverified protection | Keep the original set intact, block writable access and report why. Preserve orphaned sidecars even when the database is absent. Never alter permissions without the separate consent already required by ADR 0022. |
 | Timeout, `BUSY`, or Windows sharing violation | Report contention or an unavailable store. Retry only within a bounded policy at a known safe boundary. No timeout establishes that another process is dead. |
 | Full disk, I/O, flush, rollback, close or post-check failure | Stop and preserve remaining evidence. If a write might have happened, treat the outcome as unknown and reconcile under a fresh guarded access before further work. Do not claim restoration on a failed check. |
@@ -146,16 +160,19 @@ manifests and incomplete staging. A store-generation identifier only helps if th
 the database. It cannot by itself detect an old restore of the same generation or correlated loss. If reliable
 evidence is missing, require a separately designed user-reviewed resolution. Warning acknowledgement, imported
 legacy records and creating a fresh database cannot clear the block.
+The user must decide how to proceed when the outcome is uncertain, after reviewing the available evidence and
+consequences. The safe choices and conditions for clearing a block remain to be designed; user acknowledgement alone
+must not override the safeguards for affected installations.
 
 ## Open decisions and alternatives
 
 | Decision for review | Options and trade-offs |
 | --- | --- |
 | Journal and commit policy | `DELETE` plus `EXTRA` gives a simple clean-store rule, at the cost of journal metadata I/O and an unresolved Windows durability boundary. `PERSIST` or `TRUNCATE` may reduce delete-related dependence on directory metadata, but leave a sidecar by design and require a different verified finalisation, protection and cold-journal policy. WAL with `FULL` is viable if concurrent reads justify checkpointing, persistent sidecars, recovery and snapshot complexity. `MEMORY`, `OFF` and lower sync settings do not meet the proposed durability bar. |
-| Recovery eligibility and evidence | In-place rollback after a verified evidence capture limits publication work, but depends on trustworthy matching and exclusion before touching the original. Rehearsal on a protected copy keeps originals intact and can expose structural problems, but adds disk use, sensitive artefacts and a separately qualified publication procedure if promoting a copy. Both can leave ambiguous cases for assisted review. Define an evidence threshold, how to handle cold remnants and whether explicit confirmation is needed before changing originals. |
+| Recovery eligibility and evidence | In-place rollback is deferred. Diagnosis on a protected copy keeps originals intact and can expose structural problems, but adds disk use and sensitive artefacts. Define the capture and retention rules, an evidence threshold for any future live recovery, and how to handle cold remnants. |
 | External access | Operator-enforced exclusion is simple for a per-user store and cannot detect an idle client. Routing all supported access through ChillMelon and providing snapshots reduces accidental conflicts, but takes tooling and still leaves same-user direct file access outside the guarantee. Choose the control required for in-place recovery before shipping it. |
 | Lost history | A fail-closed manual assessment requires no second store but can leave users blocked with little evidence. Protected independent generation or freshness evidence can help detect loss or restore, but introduces its own durability, ordering and repair problems. Decide what can clear a block when evidence is incomplete. |
-| Platform qualification | Qualify a narrow filesystem and hardware profile first or fund additional profiles and storage testing. Decide the Windows metadata strategy and support policy before advertising durability. |
+| Platform qualification | Linux and Windows qualify independently against the same safety requirements. Decide which filesystem and hardware profiles to qualify, the Windows metadata strategy and the support policy before advertising durability. |
 
 ## Readiness gates and focused validation
 
