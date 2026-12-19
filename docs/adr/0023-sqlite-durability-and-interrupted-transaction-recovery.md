@@ -14,14 +14,14 @@ migrations, plan retention, backup formats, file mutation, rollback and cross-st
 
 ### Current implementation
 
-The implementation and tests described below were reviewed at `5fc27b3`.
+The implementation and tests were reviewed at `5fc27b3`; subsequent changes are noted below.
 
 | Area | Current behaviour and implications |
 | --- | --- |
 | Bootstrap | `initialise()` requires caller confirmation and valid configuration. It refuses existing live-name sidecars, builds a version 1 database containing only `storage_identity`, commits, closes, synchronises the staged file and publishes without clobbering an existing database. There is no explicit parent-directory sync after publication or verified Windows metadata equivalent. The API relies on the caller to warn about history loss. |
-| Validation | `validate()` opens the main database read-only under the storage lock. It checks application ID `0x43484D4C`, version, the identity row and SQLite integrity. It does not verify an exact schema or journal mode. It can accept protected live WAL sidecars, as a test demonstrates. This is narrower enforcement than ADR 0022's blanket refusal wording. A read-only WAL connection can require or create auxiliary files under SQLite's rules. [SQLite on read-only WAL](https://sqlite.org/wal.html#read_only_databases) |
+| Validation | At the reviewed revision, `validate()` could accept protected live WAL sidecars, contrary to ADR 0022. It now refuses existing sidecars and WAL-format headers before opening SQLite, then validates the identity and integrity under the storage lock. It does not verify an exact schema or distinguish rollback journal modes. A read-only WAL connection can require or create auxiliary files under SQLite's rules. [SQLite on read-only WAL](https://sqlite.org/wal.html#read_only_databases) |
 | Writable check | `check_writable()` refuses pre-existing `-journal`, `-wal` and `-shm`, checks the rollback-format header, validates through a read-only connection, rechecks sidecars, opens the guarded writer and verifies it is writable. The header distinguishes rollback format from WAL and cannot distinguish rollback journal modes. The writer sets and checks `temp_store=MEMORY`. There is no explicit production journal or synchronisation policy and the function releases all guards before returning. A hot journal therefore blocks this check. [SQLite file format](https://sqlite.org/fileformat.html#the_database_header) |
-| Protection and tests | The stable exclusive `operations.lock` has a ten-second acquisition timeout and is held through SQLite close. Linux checks private files and protected path components, with a no-follow SQLite open. Windows checks DACLs and holds ancestor and database handles that deny delete sharing. Tests exercise live sidecar checks, ordinary rollback, WAL, lock contention and concurrent initialisation. Those tests do not exercise SQLite recovery after killing a transaction writer. The separate-user Windows probe includes the lock file in source. Its result for this checkout was not independently verified. |
+| Protection and tests | The stable exclusive `operations.lock` has a ten-second acquisition timeout and is held through SQLite close. Linux checks private files and protected path components, with a no-follow SQLite open. Windows checks DACLs and holds ancestor and database handles that deny delete sharing. Tests exercise live sidecar checks, ordinary rollback, WAL, lock contention and concurrent initialisation. A later test-only fixture exercises SQLite recovery on a disposable copy after killing a transaction writer. The separate-user Windows probe includes the lock file in source. Its result for the reviewed revision was not independently verified. |
 
 Source references for the current behaviour are the [store implementation](../../crates/chillmelon-core/src/operation_store.rs),
 [integration tests](../../crates/chillmelon-core/tests/operation_store.rs) and
@@ -35,8 +35,8 @@ Evaluate single-database rollback journalling with `journal_mode=DELETE` and `sy
 candidate. The existing exclusive storage lock limits the concurrency benefit of WAL. `DELETE` normally removes
 the journal at commit and gives ordinary access a simple rule. Inspect the guarded database and sidecars before
 any SQLite access and accept only a supported rollback-format store with no existing sidecars. Return a diagnostic
-directing the caller to guarded recovery or review if evidence exists. Applying this preflight to `validate()`
-would explicitly change its existing behaviour for protected WAL. Report WAL headers even when sidecars are absent.
+directing the caller to guarded recovery or review if evidence exists. This preflight is now applied to `validate()`.
+Report WAL headers even when sidecars are absent.
 Preserve `-wal` and `-shm` together with the main database when present, since the WAL can hold committed
 transactions. Never switch an unexpected live store to `DELETE` to make it open. [SQLite WAL files](https://sqlite.org/wal.html#the_wal_file)
 
@@ -186,13 +186,11 @@ changes to the bundled SQLite or to the supported VFS, filesystem and cache prof
 
 ## Consequences and first implementation task
 
-The proposed ordinary-open restriction sacrifices current WAL validation compatibility. Explicit recovery also
+The ordinary-open restriction sacrifices previous WAL validation compatibility. Explicit recovery also
 introduces a separate refusal path and requires a reviewed policy for retaining evidence. Until qualifying tests
 and open decisions are resolved, the current bootstrap establishes access and identity checks only.
 
-Start with one test-only change. Add a child-process fixture that leaves a genuine hot rollback journal using a
-temporary version 1 database and synthetic values, with a post-commit control. On Linux and Windows, assert the
-existing `check_writable()` refusal and byte-for-byte preservation of the database and journal. On a disposable
-copy of the pair, verify that bundled SQLite recovers the pre-transaction value and the committed control keeps its
-new value. Use a deterministic cache spill or a test hook at the pager write to show overwrite before the kill.
-This gives the recovery design a reproducible input without adding a production recovery entry point.
+The first test-only change added a child-process fixture that leaves a genuine hot rollback journal using a temporary
+version 1 database and synthetic values, with a post-commit control. Linux and Windows CI passed the preservation
+and disposable-copy recovery checks. A cache flush shows the overwrite before the kill. The fixture provides a
+reproducible input without adding a production recovery entry point or demonstrating power-loss durability.

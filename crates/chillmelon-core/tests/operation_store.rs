@@ -111,7 +111,10 @@ fn windows_validation_rejects_broad_database_and_sidecar_permissions() {
   db.pragma_update(None, "journal_mode", "WAL").unwrap();
   db.execute_batch("BEGIN IMMEDIATE; UPDATE storage_identity SET name = name;")
     .unwrap();
-  store.validate().unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::SidecarPresent { .. })
+  ));
   for suffix in ["-wal", "-shm"] {
     let sidecar = path.with_file_name(format!("operations.sqlite3{suffix}"));
     grant_everyone(&sidecar, "R");
@@ -295,6 +298,52 @@ fn writable_check_preserves_existing_sidecars_and_refuses_wal_mode() {
 }
 
 #[test]
+fn validation_preserves_existing_sidecars_and_refuses_wal_mode() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  let original = fs::read(&path).unwrap();
+  for suffix in ["-journal", "-wal", "-shm"] {
+    let sidecar = path.with_file_name(format!("operations.sqlite3{suffix}"));
+    fs::write(&sidecar, b"preserve").unwrap();
+    #[cfg(target_os = "linux")]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+      store.validate(),
+      Err(OperationStoreError::SidecarPresent { path }) if path == sidecar
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::remove_file(sidecar).unwrap();
+  }
+  store.validate().unwrap();
+  let db = Connection::open(&path).unwrap();
+  let mode: String = db
+    .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+    .unwrap();
+  assert_eq!(mode.to_ascii_lowercase(), "wal");
+  drop(db);
+  let wal_database = fs::read(&path).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::Invalid { .. })
+  ));
+  assert_eq!(fs::read(&path).unwrap(), wal_database);
+  for suffix in ["-journal", "-wal", "-shm"] {
+    assert!(
+      !path
+        .with_file_name(format!("operations.sqlite3{suffix}"))
+        .exists()
+    );
+  }
+}
+
+#[test]
 fn writable_check_preserves_hot_journal_and_sqlite_recovers_a_copy() {
   let home = tempdir().unwrap();
   setup_home(home.path());
@@ -319,6 +368,12 @@ fn writable_check_preserves_hot_journal_and_sqlite_recovers_a_copy() {
     "the uncommitted identity must have reached the main database file"
   );
   let hot_journal = fs::read(&journal).unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::SidecarPresent { path }) if path == journal
+  ));
+  assert_eq!(fs::read(&path).unwrap(), interrupted_database);
+  assert_eq!(fs::read(&journal).unwrap(), hot_journal);
   assert!(matches!(
     store.check_writable(),
     Err(OperationStoreError::SidecarPresent { path }) if path == journal
@@ -725,19 +780,21 @@ fn validation_refuses_unprotected_or_linked_database_and_sidecars() {
   store.validate().unwrap();
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn validation_accepts_protected_active_wal_sidecars() {
+fn validation_refuses_protected_active_wal_sidecars() {
   let home = tempdir().unwrap();
   setup_home(home.path());
   let store = OperationStore::from_home(home.path());
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
   let database = home.path().join(".chillmelon/operations.sqlite3");
-  let db = Connection::open(database).unwrap();
+  let db = Connection::open(&database).unwrap();
   db.pragma_update(None, "journal_mode", "WAL").unwrap();
   db.execute_batch("BEGIN IMMEDIATE; UPDATE storage_identity SET name = name;")
     .unwrap();
-  store.validate().unwrap();
+  assert!(matches!(
+    store.validate(),
+    Err(OperationStoreError::SidecarPresent { .. })
+  ));
   db.execute_batch("ROLLBACK;").unwrap();
 }
 

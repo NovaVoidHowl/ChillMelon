@@ -205,11 +205,12 @@ live sidecars before committing. Database initialisation, validation and the wri
 operating-system lock file to coordinate ChillMelon processes. Stop external SQLite clients before accessing the
 database, as they do not honour this lock.
 
-The writable-open check refuses existing SQLite sidecars and WAL-mode databases, preserving possible recovery data. It
-checks the database identity and integrity before opening it for writing, then closes the connection and releases the
-lock. A successful check does not authorise a later write. This is not yet a general write or recovery API: recovery
-handling, allowed SQL, durability and crash recovery need further work. Sensitive operation and recovery records remain
-disabled until their protection is established and tested on both platforms.
+Validation and the writable-open check refuse existing SQLite sidecars and WAL-mode databases, preserving possible
+recovery data. The writable-open check verifies the database identity and integrity before opening it for writing,
+then closes the connection and releases the lock. A successful check does not authorise a later write. This is not yet
+a general write or recovery API: recovery handling, allowed SQL, durability and crash recovery need further work.
+Sensitive operation and recovery records remain disabled until their protection is established and tested on both
+platforms.
 
 A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
 access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
