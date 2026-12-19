@@ -1,14 +1,20 @@
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use chillmelon_core::{
   ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use tempfile::tempdir;
 
-fn setup_home(home: &std::path::Path) {
+const WRITTEN_IDENTITY: &str = "synthetic identity written by crash fixture";
+const WRITER_READY: &str = "operation-store-crash-writer-ready";
+
+fn setup_home(home: &Path) {
   ConfigurationStore::from_home(home).setup().unwrap();
   #[cfg(windows)]
   OperationStore::from_home(home)
@@ -286,6 +292,165 @@ fn writable_check_preserves_existing_sidecars_and_refuses_wal_mode() {
         .exists()
     );
   }
+}
+
+#[test]
+fn writable_check_preserves_hot_journal_and_sqlite_recovers_a_copy() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  let journal = path.with_file_name("operations.sqlite3-journal");
+  let committed_database = fs::read(&path).unwrap();
+  let previous_identity = {
+    let database = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    read_storage_identity(&database)
+  };
+
+  kill_storage_writer(&path, false);
+
+  let interrupted_database = fs::read(&path).unwrap();
+  assert!(
+    interrupted_database != committed_database
+      && interrupted_database
+        .windows(WRITTEN_IDENTITY.len())
+        .any(|bytes| bytes == WRITTEN_IDENTITY.as_bytes()),
+    "the uncommitted identity must have reached the main database file"
+  );
+  let hot_journal = fs::read(&journal).unwrap();
+  assert!(matches!(
+    store.check_writable(),
+    Err(OperationStoreError::SidecarPresent { path }) if path == journal
+  ));
+  assert!(
+    fs::read(&path).unwrap() == interrupted_database,
+    "the writable check changed the main database"
+  );
+  assert!(
+    fs::read(&journal).unwrap() == hot_journal,
+    "the writable check changed the hot journal"
+  );
+
+  let recovery = tempdir().unwrap();
+  let copy = recovery.path().join("operations.sqlite3");
+  let copy_journal = recovery.path().join("operations.sqlite3-journal");
+  fs::write(&copy, &interrupted_database).unwrap();
+  fs::write(&copy_journal, &hot_journal).unwrap();
+  let database = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+  assert_eq!(read_storage_identity(&database), previous_identity);
+  database.close().unwrap();
+  assert!(!copy_journal.try_exists().unwrap());
+}
+
+#[test]
+fn sqlite_retains_committed_identity_after_writer_termination() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+
+  kill_storage_writer(&path, true);
+
+  assert!(
+    !path
+      .with_file_name("operations.sqlite3-journal")
+      .try_exists()
+      .unwrap()
+  );
+  let database = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+  assert_eq!(read_storage_identity(&database), WRITTEN_IDENTITY);
+}
+
+fn read_storage_identity(database: &Connection) -> String {
+  database
+    .query_row(
+      "SELECT name FROM storage_identity WHERE id = 1",
+      [],
+      |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "run in a child process by the writer-termination tests"]
+fn worker_writes_before_termination() {
+  let Some(path) = std::env::var_os("CHILLMELON_TEST_CRASH_DATABASE") else {
+    return;
+  };
+  let commit_before_kill: bool = std::env::var("CHILLMELON_TEST_COMMIT_BEFORE_KILL")
+    .unwrap()
+    .parse()
+    .unwrap();
+  let mut database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+  let mode: String = database
+    .pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))
+    .unwrap();
+  assert_eq!(mode, "delete");
+  database.pragma_update(None, "synchronous", "FULL").unwrap();
+  let transaction = database
+    .transaction_with_behavior(TransactionBehavior::Immediate)
+    .unwrap();
+  transaction
+    .execute(
+      "UPDATE storage_identity SET name = ?1 WHERE id = 1",
+      [WRITTEN_IDENTITY],
+    )
+    .unwrap();
+  // Flush a dirty page while the transaction is still open, without relying on cache pressure.
+  transaction.cache_flush().unwrap();
+  if commit_before_kill {
+    transaction.commit().unwrap();
+  }
+  println!("{WRITER_READY}");
+  io::stdout().flush().unwrap();
+  // Keep the connection, and any uncommitted transaction, alive until forced termination.
+  io::stdin().read_line(&mut String::new()).unwrap();
+  panic!("the parent should terminate the writer before it leaves the barrier");
+}
+
+fn kill_storage_writer(path: &Path, commit_before_kill: bool) {
+  let mut child = Command::new(std::env::current_exe().unwrap())
+    .args([
+      "--exact",
+      "worker_writes_before_termination",
+      "--ignored",
+      "--nocapture",
+    ])
+    .env("CHILLMELON_TEST_CRASH_DATABASE", path)
+    .env(
+      "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
+      commit_before_kill.to_string(),
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let stdin = child.stdin.take().unwrap();
+  let stdout = child.stdout.take().unwrap();
+  let (ready_sender, ready_receiver) = mpsc::channel();
+  let reader = std::thread::spawn(move || {
+    for line in BufReader::new(stdout).lines() {
+      if line.unwrap().ends_with(WRITER_READY) {
+        ready_sender.send(()).unwrap();
+        break;
+      }
+    }
+  });
+  let ready = ready_receiver.recv_timeout(Duration::from_secs(10));
+  let killed = child.kill();
+  if killed.is_err() {
+    drop(stdin);
+  }
+  let status = child.wait().unwrap();
+  reader.join().unwrap();
+  ready.expect("SQLite writer did not reach the termination barrier");
+  killed.expect("cannot terminate the SQLite writer");
+  assert!(
+    !status.success(),
+    "writer should exit by forced termination"
+  );
 }
 
 #[cfg(target_os = "linux")]
