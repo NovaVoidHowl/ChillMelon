@@ -9,6 +9,7 @@ mod configuration;
 mod configuration_store;
 mod installed_mods;
 mod melon_metadata;
+mod mod_state;
 mod operation_store;
 mod steam;
 #[cfg(windows)]
@@ -33,6 +34,7 @@ pub use melon_metadata::{
   MelonMetadata, MelonMetadataError, extract_melon_metadata, read_melon_metadata,
   read_melon_metadata_file,
 };
+pub use mod_state::{CatalogueOnly, FileState, ModStateReport, VersionRelationship, mod_state};
 #[cfg(windows)]
 pub use operation_store::ConfirmDirectoryPermissionChange;
 pub use operation_store::{ConfirmDatabaseInitialisation, OperationStore, OperationStoreError};
