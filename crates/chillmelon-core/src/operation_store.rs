@@ -191,11 +191,7 @@ impl GuardedConnection {
     };
     #[cfg(not(target_os = "linux"))]
     let _ = metadata;
-    // A writable open is currently used only for a newly staged database.
-    // Do not allow SQLite to recover or discard pre-existing sidecars.
-    if write {
-      refuse_existing_sidecars(path)?;
-    }
+    refuse_existing_sidecars(path)?;
     let flags = if write {
       OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
@@ -306,7 +302,7 @@ impl fmt::Display for OperationStoreError {
       ),
       Self::SidecarPresent { path } => write!(
         formatter,
-        "SQLite sidecar {} exists; review possible recovery data before writing",
+        "SQLite sidecar {} exists; review possible recovery data before accessing the database",
         path.display()
       ),
       Self::HomeUnavailable => write!(formatter, "cannot determine the user's home directory"),
@@ -419,11 +415,17 @@ impl OperationStore {
   }
 
   /// Validate the database without creating or migrating it.
+  ///
+  /// Existing sidecars and WAL-mode databases are refused for review.
   pub fn validate(&self) -> Result<(), OperationStoreError> {
     let directory = self.absolute_home()?.join(".chillmelon");
     let path = directory.join("operations.sqlite3");
     require_database(&path)?;
     let _lock = StorageLock::acquire(&directory)?;
+    #[cfg(any(target_os = "linux", windows))]
+    check_existing_sidecars(&path)?;
+    refuse_existing_sidecars(&path)?;
+    check_rollback_database_header(&path)?;
     let guarded = GuardedConnection::open(&path, false)?;
     validate_database(&guarded.connection, &path)
   }
@@ -527,6 +529,9 @@ fn check_rollback_database_header(path: &Path) -> Result<(), OperationStoreError
   #[cfg(target_os = "linux")]
   let mut file = {
     use rustix::fs::{Mode, OFlags, open};
+    let metadata = fs::symlink_metadata(path)
+      .map_err(|source| io_error("cannot inspect operation database", path, source))?;
+    check_private_file(path, &metadata, rustix::process::geteuid().as_raw())?;
     let descriptor = open(
       path,
       OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -562,7 +567,7 @@ fn check_rollback_database_header(path: &Path) -> Result<(), OperationStoreError
     if header[18] != 1 || header[19] != 1 {
       return Err(invalid(
         path,
-        "only rollback-journal databases can be opened for writing",
+        "only rollback-journal databases can be opened",
       ));
     }
     Ok(())
@@ -951,7 +956,10 @@ mod guarded_connection_tests {
     for sidecar in sidecar_paths(&path).skip(1) {
       assert!(!sidecar.exists(), "remaining {}", sidecar.display());
     }
-    OperationStore::from_home(home.path()).validate().unwrap();
+    assert!(matches!(
+      OperationStore::from_home(home.path()).validate(),
+      Err(OperationStoreError::Invalid { .. })
+    ));
   }
 
   #[test]
