@@ -5,7 +5,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
   use chillmelon_core::{
     ConfigurationStore, ConfirmDatabaseInitialisation, ConfirmDirectoryPermissionChange,
-    OperationStore,
+    OperationStore, OperationStoreError,
   };
   use rusqlite::Connection;
 
@@ -48,7 +48,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   }
   transaction.rollback()?;
   drop(connection);
-  store.validate()?;
+  if mode == "wal" {
+    match store.validate() {
+      Err(OperationStoreError::Invalid { path, detail })
+        if path == home.join(".chillmelon/operations.sqlite3")
+          && detail == "only rollback-journal databases can be opened" => {}
+      Err(error) => return Err(format!("unexpected WAL validation failure: {error}").into()),
+      Ok(()) => return Err("validation unexpectedly accepted a WAL-mode database".into()),
+    }
+  } else {
+    store.validate()?;
+  }
   Ok(())
 }
 
