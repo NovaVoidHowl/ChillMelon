@@ -54,7 +54,7 @@ fn location_and_status_are_independent_even_for_duplicates() {
     snapshot.mods[0].versions[0].approval_status = status;
     let source = CatalogueRefreshState::Fresh(snapshot);
     let report = mod_state(&scan, &source);
-    assert_eq!(report.discovery.conflicts, scan.conflicts);
+    assert_eq!(report.conflicts, scan.conflicts);
     assert_eq!(report.files.len(), 6);
     assert!(report.catalogue_only.is_empty());
     for (row, file) in report.files.iter().zip(&scan.files) {
@@ -193,4 +193,68 @@ fn repeated_ids_and_multiple_metadata_records_never_select_a_version() {
   let report = mod_state(&scan, &source);
   assert_eq!(report.files[0].relationship, VersionRelationship::Unknown);
   assert_eq!(report.files[0].status, Some(ApprovalStatus::Good));
+}
+
+fn alias_scan(previous_id: i64) -> InstalledModDiscoveryReport {
+  let mut scan = discovery();
+  let mut second = scan.files[0].clone();
+  second.path = "Plugins/old.dll".into();
+  second.location = InstalledDllLocation::Plugins;
+  if let InstalledModInspection::Recognised(found) = &mut second.inspection {
+    found.metadata[0].name = "Old Alias".into();
+    found.catalogue_id = Some(previous_id);
+    found.catalogue_match = CatalogueMatch::Unique { id: previous_id };
+  }
+  scan.files.push(second);
+  scan
+}
+
+#[test]
+fn newly_shared_alias_identity_creates_a_conflict_and_keeps_errors() {
+  let mut scan = alias_scan(43);
+  scan.files.push(InstalledModFile {
+    path: "Mods/bad.dll".into(),
+    location: InstalledDllLocation::Mods,
+    inspection: InstalledModInspection::Unreadable {
+      error: "denied".into(),
+    },
+  });
+  scan.missing_locations.push(MissingLocationIssue {
+    location: InstalledDllLocation::ModsBroken,
+    path: "Mods/Broken".into(),
+    kind: MissingLocationKind::Unreadable,
+  });
+  let mut snapshot = fixture();
+  snapshot.mods[0].aliases.push("Old Alias".into());
+  let source = CatalogueRefreshState::Fresh(snapshot);
+  let report = mod_state(&scan, &source);
+  assert_eq!(
+    report.conflicts,
+    vec![InstalledModConflict {
+      name: "Example Alias".into(),
+      paths: vec!["Mods/example.dll".into(), "Plugins/old.dll".into()],
+    }]
+  );
+  assert_eq!(report.missing_locations, scan.missing_locations);
+  assert!(report.files.iter().map(|row| row.file).eq(&scan.files));
+  assert!(scan.conflicts.is_empty());
+}
+
+#[test]
+fn aliases_now_matching_distinct_entries_lose_the_old_conflict() {
+  let mut scan = alias_scan(42);
+  scan.conflicts.push(InstalledModConflict {
+    name: "Example Alias".into(),
+    paths: scan.files.iter().map(|file| file.path.clone()).collect(),
+  });
+  let mut snapshot = fixture();
+  let mut other = snapshot.mods[0].clone();
+  other.id = 43;
+  other.aliases = vec!["Old Alias".into()];
+  snapshot.mods.push(other);
+  let source = CatalogueRefreshState::Fresh(snapshot);
+  let report = mod_state(&scan, &source);
+  assert_eq!(report.files[1].entry.unwrap().id, 43);
+  assert!(report.conflicts.is_empty());
+  assert_eq!(scan.conflicts.len(), 1);
 }

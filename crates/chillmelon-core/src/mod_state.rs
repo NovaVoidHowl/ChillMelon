@@ -1,16 +1,19 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::installed_mods::match_catalogue;
+use crate::installed_mods::{detect_conflicts, match_catalogue};
 use crate::{
-  ApprovalStatus, CatalogueMatch, CatalogueMod, CatalogueRefreshState, InstalledModDiscoveryReport,
-  InstalledModFile, InstalledModInspection, MelonMetadata,
+  ApprovalStatus, CatalogueMatch, CatalogueMod, CatalogueRefreshState, InstalledModConflict,
+  InstalledModDiscoveryReport, InstalledModFile, InstalledModInspection, MelonMetadata,
+  MissingLocationIssue,
 };
 
 /// A read-only view retaining scan issues, conflicts, freshness, timestamps and errors.
 #[derive(Debug)]
 pub struct ModStateReport<'a> {
-  pub discovery: &'a InstalledModDiscoveryReport,
+  /// Grouped by current unique catalogue ID, falling back to exact metadata names.
+  pub conflicts: Vec<InstalledModConflict>,
+  pub missing_locations: &'a [MissingLocationIssue],
   pub source: &'a CatalogueRefreshState,
   pub files: Vec<FileState<'a>>,
   pub catalogue_only: Vec<CatalogueOnly<'a>>,
@@ -116,7 +119,12 @@ pub fn mod_state<'a>(
     })
     .collect();
   ModStateReport {
-    discovery,
+    conflicts: detect_conflicts(
+      files
+        .iter()
+        .map(|row| (row.file, row.entry.map(|entry| entry.id))),
+    ),
+    missing_locations: &discovery.missing_locations,
     source,
     files,
     catalogue_only,

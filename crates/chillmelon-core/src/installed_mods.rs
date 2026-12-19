@@ -138,7 +138,13 @@ pub fn discover_installed_mods(
   }
 
   files.sort_by(|left, right| left.path.cmp(&right.path));
-  let conflicts = detect_conflicts(&files);
+  let conflicts = detect_conflicts(files.iter().map(|file| {
+    let id = match &file.inspection {
+      InstalledModInspection::Recognised(found) => found.catalogue_id,
+      _ => None,
+    };
+    (file, id)
+  }));
   missing_locations.sort_by(|left, right| {
     left
       .location
@@ -153,7 +159,9 @@ pub fn discover_installed_mods(
   }
 }
 
-fn detect_conflicts(files: &[InstalledModFile]) -> Vec<InstalledModConflict> {
+pub(crate) fn detect_conflicts<'a>(
+  files: impl IntoIterator<Item = (&'a InstalledModFile, Option<i64>)>,
+) -> Vec<InstalledModConflict> {
   #[derive(Eq, Ord, PartialEq, PartialOrd)]
   enum Identity<'a> {
     Catalogue(i64),
@@ -161,13 +169,13 @@ fn detect_conflicts(files: &[InstalledModFile]) -> Vec<InstalledModConflict> {
   }
 
   let mut groups = BTreeMap::new();
-  for file in files {
+  for (file, catalogue_id) in files {
     let InstalledModInspection::Recognised(recognised) = &file.inspection else {
       continue;
     };
     for metadata in &recognised.metadata {
       let name = metadata.name.as_str();
-      let identity = match recognised.catalogue_id {
+      let identity = match catalogue_id {
         Some(id) => Identity::Catalogue(id),
         None => Identity::Name(name),
       };

@@ -141,7 +141,9 @@ entries by recognised mod name.
 
 Use `mod_state(&discovery, &refresh.catalogue)` to view each DLL alongside the supplied catalogue. The core checks
 names again against that snapshot. Each file keeps its inspection details and exact active, broken or retired location
-even when the catalogue disagrees. The report retains scan issues and conflicts. Entries without a unique installation
+even when the catalogue disagrees. The report retains scan issues and recalculates conflicts using the same
+snapshot as the displayed matches. Files with different aliases conflict when they uniquely match the same ID.
+Entries without a unique installation
 appear in `catalogue_only`. Check `ambiguous_candidate` and scan issues before interpreting a missing match as absence.
 
 The report preserves original version strings and all per-version statuses. It reports a common status only when all
