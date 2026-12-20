@@ -221,6 +221,18 @@ In these two swaps, integrity passed despite the unexpected identity. The test l
 requiring SQLite to repeat them. This Linux run used fakeroot and the rustix libc backend for UID mapping.
 It does not establish behaviour for other pairs, Windows or power loss.
 
+### Synthetic stale journal on Linux
+
+In `observe_stale_journal_after_a_newer_commit`, a temporary database's old hot journal was captured after an
+interrupted write. The matching pair recovered the old identity on a disposable copy. The temporary source was then
+recovered and given a newer committed identity; the test deliberately reattached the old journal to that same
+database. Both ChillMelon checks refused the resulting set and preserved its bytes.
+
+On a disposable copy of that stale pair, SQLite restored the old identity rather than the newer committed one,
+returned `ok` from `PRAGMA integrity_check` and removed the copied journal. This is one Linux observation, not an
+assertion that every stale journal behaves this way or evidence of power-loss durability. The test records the
+outcome without requiring SQLite to repeat it.
+
 ## Consequences and first implementation task
 
 The ordinary-open restriction sacrifices previous WAL validation compatibility. Explicit recovery also

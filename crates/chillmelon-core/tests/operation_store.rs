@@ -497,6 +497,76 @@ fn compare_paired_and_swapped_hot_journals() {
   }
 }
 
+#[test]
+fn observe_stale_journal_after_a_newer_commit() {
+  let home = tempdir().unwrap();
+  setup_home(home.path());
+  let store = OperationStore::from_home(home.path());
+  store.initialise(ConfirmDatabaseInitialisation).unwrap();
+  let path = home.path().join(".chillmelon/operations.sqlite3");
+  let journal = path.with_file_name("operations.sqlite3-journal");
+  let previous_identity = {
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    read_storage_identity(&db)
+  };
+
+  let pending = "older interrupted write";
+  kill_storage_writer(&path, false, pending);
+  let interrupted = fs::read(&path).unwrap();
+  assert!(
+    interrupted
+      .windows(pending.len())
+      .any(|bytes| bytes == pending.as_bytes())
+  );
+  let stale_journal = fs::read(&journal).unwrap();
+  assert!(stale_journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]));
+  observe_journal_copy(&interrupted, &stale_journal, &previous_identity, true);
+
+  {
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    assert_eq!(read_storage_identity(&db), previous_identity);
+    assert_eq!(
+      db.execute(
+        "UPDATE storage_identity SET name = ?1 WHERE id = 1",
+        ["newer committed write"],
+      )
+      .unwrap(),
+      1
+    );
+    db.close().unwrap();
+  }
+  assert!(!journal.try_exists().unwrap());
+  {
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(read_storage_identity(&db), "newer committed write");
+    db.close().unwrap();
+  }
+  let newer_database = fs::read(&path).unwrap();
+  fs::write(&journal, &stale_journal).unwrap();
+  #[cfg(target_os = "linux")]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+  }
+  for check in [OperationStore::validate, OperationStore::check_writable] {
+    assert!(matches!(
+      check(&store),
+      Err(OperationStoreError::SidecarPresent { path }) if path == journal
+    ));
+    assert_eq!(fs::read(&path).unwrap(), newer_database);
+    assert_eq!(fs::read(&journal).unwrap(), stale_journal);
+  }
+  println!("database=newer committed write, journal=older interrupted write");
+  observe_journal_copy(
+    &newer_database,
+    &stale_journal,
+    "newer committed write",
+    false,
+  );
+  assert_eq!(fs::read(&path).unwrap(), newer_database);
+  assert_eq!(fs::read(&journal).unwrap(), stale_journal);
+}
+
 fn observe_journal_copy(main: &[u8], hot: &[u8], expected: &str, paired: bool) {
   let recovery = tempdir().unwrap();
   let copy = recovery.path().join("operations.sqlite3");
