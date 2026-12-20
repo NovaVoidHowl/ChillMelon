@@ -111,6 +111,10 @@ database, but does not yet store operations, manage recovery, or implement archi
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.
 
+For an initial release, protected copy-only diagnosis of SQLite recovery issues is under consideration. It is not yet
+implemented. Automated recovery of the original SQLite database is a future capability; resolving such issues may
+require manual assistance. This does not relax the planned safeguards for game-file backups and recovery.
+
 The core provides read-only installed-mod discovery and DLL metadata extraction. It scans only direct entries in
 `Mods`, `Mods/Broken`, `Mods/Retired`, `Plugins`, `Plugins/Broken` and `Plugins/Retired` for `.dll` files, keeping
 each file path and location. Discovery is read-only:

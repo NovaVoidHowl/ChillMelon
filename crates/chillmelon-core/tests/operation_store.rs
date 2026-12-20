@@ -357,7 +357,7 @@ fn writable_check_preserves_hot_journal_and_sqlite_recovers_a_copy() {
     read_storage_identity(&database)
   };
 
-  kill_storage_writer(&path, false);
+  kill_storage_writer(&path, false, WRITTEN_IDENTITY);
 
   let interrupted_database = fs::read(&path).unwrap();
   assert!(
@@ -406,7 +406,7 @@ fn sqlite_retains_committed_identity_after_writer_termination() {
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
   let path = home.path().join(".chillmelon/operations.sqlite3");
 
-  kill_storage_writer(&path, true);
+  kill_storage_writer(&path, true, WRITTEN_IDENTITY);
 
   assert!(
     !path
@@ -416,6 +416,130 @@ fn sqlite_retains_committed_identity_after_writer_termination() {
   );
   let database = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
   assert_eq!(read_storage_identity(&database), WRITTEN_IDENTITY);
+}
+
+#[test]
+fn compare_paired_and_swapped_hot_journals() {
+  let fixtures =
+    [("committed A", "pending A"), ("committed B", "pending B")].map(|(expected, pending)| {
+      let home = tempdir().unwrap();
+      setup_home(home.path());
+      let store = OperationStore::from_home(home.path());
+      store.initialise(ConfirmDatabaseInitialisation).unwrap();
+      let path = home.path().join(".chillmelon/operations.sqlite3");
+      let journal = path.with_file_name("operations.sqlite3-journal");
+      let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+      assert_eq!(
+        db.execute("UPDATE storage_identity SET name = ?1", [expected])
+          .unwrap(),
+        1
+      );
+      assert_eq!(read_storage_identity(&db), expected);
+      db.close().unwrap();
+
+      let contains_pending = |bytes: &[u8]| {
+        bytes
+          .windows(pending.len())
+          .any(|w| w == pending.as_bytes())
+      };
+      assert!(!contains_pending(&fs::read(&path).unwrap()));
+      kill_storage_writer(&path, false, pending);
+      let main = fs::read(path).unwrap();
+      assert!(contains_pending(&main), "{pending} did not spill");
+      let hot = fs::read(journal).unwrap();
+      assert!(hot.starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]));
+      (home, expected, main, hot)
+    });
+
+  for (source, expected, main, _) in &fixtures {
+    for (donor, journal_value, _, hot) in &fixtures {
+      // Keep both crash sets intact. Only the swapped pairs need new source homes.
+      let paired = expected == journal_value;
+      let swapped;
+      let home = if paired {
+        source.path()
+      } else {
+        swapped = tempdir().unwrap();
+        setup_home(swapped.path());
+        for (from, name) in [
+          (source, "operations.sqlite3"),
+          (donor, "operations.sqlite3-journal"),
+        ] {
+          let file = Path::new(".chillmelon").join(name);
+          fs::copy(from.path().join(&file), swapped.path().join(file)).unwrap();
+        }
+        swapped.path()
+      };
+      let store = OperationStore::from_home(home);
+      let path = home.join(".chillmelon/operations.sqlite3");
+      let journal = path.with_file_name("operations.sqlite3-journal");
+      let unchanged = || {
+        assert!(fs::read(&path).unwrap() == *main, "source database changed");
+        assert!(
+          fs::read(&journal).unwrap() == *hot,
+          "source journal changed"
+        );
+      };
+      unchanged();
+      for check in [OperationStore::validate, OperationStore::check_writable] {
+        let result = check(&store);
+        unchanged();
+        assert!(
+          matches!(result, Err(OperationStoreError::SidecarPresent { path }) if path == journal)
+        );
+      }
+
+      println!("database={expected}, journal={journal_value}");
+      observe_journal_copy(main, hot, expected, paired);
+      unchanged();
+      println!("both checks refused, source unchanged");
+    }
+  }
+}
+
+fn observe_journal_copy(main: &[u8], hot: &[u8], expected: &str, paired: bool) {
+  let recovery = tempdir().unwrap();
+  let copy = recovery.path().join("operations.sqlite3");
+  let sidecar = recovery.path().join("operations.sqlite3-journal");
+  fs::write(&copy, main).unwrap();
+  fs::write(&sidecar, hot).unwrap();
+  // Opening can succeed before the first read triggers playback. Neither
+  // successful playback nor structural integrity establishes provenance.
+  match Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+    Err(error) => {
+      println!("open failed: {error:?}, read/integrity skipped");
+      assert!(!paired);
+    }
+    Ok(db) => {
+      let value = db.query_row(
+        "SELECT name FROM storage_identity WHERE id = 1",
+        [],
+        |row| row.get::<_, String>(0),
+      );
+      let matches = value.as_deref().ok() == Some(expected);
+      let integrity = db
+        .prepare("PRAGMA integrity_check")
+        .and_then(|mut statement| {
+          statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        });
+      let close = db.close().map_err(|(_, error)| error);
+      println!(
+        "open ok, read={value:?}, matches={matches}, integrity={integrity:?}, close={close:?}"
+      );
+      if paired {
+        assert_eq!(value.unwrap(), expected);
+        assert_eq!(integrity.unwrap(), ["ok"]);
+        close.unwrap();
+      }
+    }
+  }
+  let remains = sidecar.try_exists().unwrap();
+  println!("journal remains={remains}");
+  if paired {
+    assert!(!remains);
+  }
 }
 
 fn read_storage_identity(database: &Connection) -> String {
@@ -450,7 +574,7 @@ fn worker_writes_before_termination() {
   transaction
     .execute(
       "UPDATE storage_identity SET name = ?1 WHERE id = 1",
-      [WRITTEN_IDENTITY],
+      [std::env::var("CHILLMELON_TEST_WRITTEN_IDENTITY").unwrap()],
     )
     .unwrap();
   // Flush a dirty page while the transaction is still open, without relying on cache pressure.
@@ -465,7 +589,7 @@ fn worker_writes_before_termination() {
   panic!("the parent should terminate the writer before it leaves the barrier");
 }
 
-fn kill_storage_writer(path: &Path, commit_before_kill: bool) {
+fn kill_storage_writer(path: &Path, commit_before_kill: bool, identity: &str) {
   let mut child = Command::new(std::env::current_exe().unwrap())
     .args([
       "--exact",
@@ -474,6 +598,7 @@ fn kill_storage_writer(path: &Path, commit_before_kill: bool) {
       "--nocapture",
     ])
     .env("CHILLMELON_TEST_CRASH_DATABASE", path)
+    .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
     .env(
       "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
       commit_before_kill.to_string(),
