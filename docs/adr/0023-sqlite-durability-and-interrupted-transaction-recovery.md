@@ -201,6 +201,26 @@ Injected errors exercise handling. Process kills exercise recovery without norma
 caches survive. Keep these results separate from power-loss evidence in the readiness review. Requalify material
 changes to the bundled SQLite or to the supported VFS, filesystem and cache profile.
 
+### Synthetic journal pairs on Linux
+
+In `compare_paired_and_swapped_hot_journals`, each writer was killed after its pending identity reached the main
+file. A and B denote the two committed identities. Only disposable copies were opened for SQLite recovery.
+
+| Main file | Journal | Expected identity | Read identity |
+| --- | --- | --- | --- |
+| A | A | A | A |
+| B | B | B | B |
+| A | B | A | B |
+| B | A | B | A |
+
+All four copies opened and closed successfully. Each returned `ok` from `PRAGMA integrity_check` and lost its
+copy of the journal. On all four sources, `validate` and `check_writable` each refused the journal and left both
+files byte-for-byte unchanged.
+
+In these two swaps, integrity passed despite the unexpected identity. The test logs swapped outcomes without
+requiring SQLite to repeat them. This Linux run used fakeroot and the rustix libc backend for UID mapping.
+It does not establish behaviour for other pairs, Windows or power loss.
+
 ## Consequences and first implementation task
 
 The ordinary-open restriction sacrifices previous WAL validation compatibility. Explicit recovery also
