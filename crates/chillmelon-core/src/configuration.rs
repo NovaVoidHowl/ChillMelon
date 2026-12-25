@@ -223,6 +223,11 @@ fn validate(path: &Path, raw: RawConfiguration) -> Result<Configuration, Configu
     if item.path.as_os_str().is_empty() {
       return Err(invalid(format!("empty installation path for {id}")));
     }
+    if !item.path.is_absolute() {
+      return Err(invalid(format!(
+        "installation path must be absolute for {id}"
+      )));
+    }
     installations.push(Installation {
       id,
       name,

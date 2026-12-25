@@ -79,7 +79,9 @@ The core can explicitly initialise `~/.chillmelon/config.yaml`, add validated in
 selection. On Windows the directory is under the user's home directory and is marked hidden. Configuration access
 uses a separate operating-system lock; saves use a temporary file and atomic replacement. Names are trimmed and
 compared using full Unicode case folding, and saved paths are revalidated when selected. Existing invalid, unsupported
-or unrecognised configuration is reported rather than overwritten.
+or unrecognised configuration is reported rather than overwritten. Saved installation paths must be absolute.
+An absent saved path does not prevent adding another installation, while other path-resolution errors are
+reported.
 
 The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
 Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and

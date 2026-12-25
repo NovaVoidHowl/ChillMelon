@@ -5,10 +5,18 @@ use tempfile::tempdir;
 
 const FIRST: &str = "550e8400-e29b-41d4-a716-446655440000";
 const SECOND: &str = "550e8400-e29b-41d4-a716-446655440001";
+#[cfg(not(windows))]
+const FIRST_PATH: &str = "/game/one";
+#[cfg(windows)]
+const FIRST_PATH: &str = "C:/game/one";
+#[cfg(not(windows))]
+const SECOND_PATH: &str = "/game/two";
+#[cfg(windows)]
+const SECOND_PATH: &str = "C:/game/two";
 
 fn configuration(first: &str, second: &str, second_id: &str) -> String {
   format!(
-    "version: 1\ninstallations:\n  - id: {FIRST}\n    name: '{first}'\n    path: /game/one\n  - id: {second_id}\n    name: '{second}'\n    path: /game/two\nselected_installation: {FIRST}\n"
+    "version: 1\ninstallations:\n  - id: {FIRST}\n    name: '{first}'\n    path: {FIRST_PATH}\n  - id: {second_id}\n    name: '{second}'\n    path: {SECOND_PATH}\nselected_installation: {FIRST}\n"
   )
 }
 
@@ -22,7 +30,7 @@ fn loads_installations_and_trims_display_names_without_changing_the_file() {
   assert_eq!(config.installations().len(), 2);
   assert_eq!(config.installations()[0].name(), "Main");
   assert_eq!(config.installations()[0].id().to_string(), FIRST);
-  assert_eq!(config.installations()[0].path().to_str(), Some("/game/one"));
+  assert_eq!(config.installations()[0].path().to_str(), Some(FIRST_PATH));
   assert_eq!(config.selected_installation().unwrap().to_string(), FIRST);
   assert_eq!(fs::read_to_string(path).unwrap(), source);
 }
@@ -75,8 +83,8 @@ fn rejects_unknown_fields_invalid_ids_and_dangling_selection() {
     (format!("{valid}future_setting: true\n"), "future_setting"),
     (
       valid.replace(
-        "    path: /game/one",
-        "    path: /game/one\n    future_field: x",
+        &format!("    path: {FIRST_PATH}"),
+        &format!("    path: {FIRST_PATH}\n    future_field: x"),
       ),
       "future_field",
     ),
@@ -89,13 +97,26 @@ fn rejects_unknown_fields_invalid_ids_and_dangling_selection() {
       "selected",
     ),
     (
-      valid.replace("    path: /game/one", "    path: ''"),
+      valid.replace(&format!("    path: {FIRST_PATH}"), "    path: ''"),
       "empty",
     ),
   ] {
     fs::write(&path, &source).unwrap();
     let error = load_configuration(&path).unwrap_err();
     assert!(error.to_string().contains(expected), "{error}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+  }
+}
+
+#[test]
+fn rejects_relative_saved_paths_without_changing_configuration() {
+  let temp = tempdir().unwrap();
+  let path = temp.path().join("config.yaml");
+  for relative in ["game", "../game"] {
+    let source = configuration("one", "two", SECOND).replace(FIRST_PATH, relative);
+    fs::write(&path, &source).unwrap();
+    let error = load_configuration(&path).unwrap_err();
+    assert!(error.to_string().contains("absolute"), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
   }
 }
