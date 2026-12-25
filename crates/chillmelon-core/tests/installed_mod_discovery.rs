@@ -251,27 +251,6 @@ fn groups_ambiguous_and_unmatched_duplicates_by_name() {
     for index in 1..=2 {
       fs::write(mods.join(format!("{name}-{index}.dll")), &dll).unwrap();
     }
-
-    #[test]
-    fn duplicated_catalogue_id_is_ambiguous_even_if_only_one_name_matches() {
-      let temp = tempfile::tempdir().unwrap();
-      let mods = temp.path().join("Mods");
-      fs::create_dir(&mods).unwrap();
-      fs::write(mods.join("fixture.dll"), decode_compiler_fixture()).unwrap();
-      let mut catalogue = fixture_catalogue();
-      let mut other = catalogue[1].clone();
-      other.id = 10;
-      catalogue.push(other);
-      let report = discover_installed_mods(temp.path(), &catalogue);
-      let InstalledModInspection::Recognised(found) = &report.files[0].inspection else {
-        panic!("expected recognised metadata");
-      };
-      assert_eq!(found.catalogue_id, None);
-      assert_eq!(
-        found.catalogue_match,
-        CatalogueMatch::Ambiguous { ids: vec![10] }
-      );
-    }
   }
 
   let report = discover_installed_mods(temp.path(), &fixture_catalogue());
@@ -282,5 +261,47 @@ fn groups_ambiguous_and_unmatched_duplicates_by_name() {
       conflict.paths,
       [1, 2].map(|i| mods.join(format!("{name}-{i}.dll")))
     );
+  }
+}
+
+#[test]
+fn duplicated_catalogue_id_is_ambiguous_even_if_only_one_name_matches() {
+  let temp = tempfile::tempdir().unwrap();
+  let mods = temp.path().join("Mods");
+  fs::create_dir(&mods).unwrap();
+  fs::write(mods.join("fixture.dll"), decode_compiler_fixture()).unwrap();
+  let mut catalogue = fixture_catalogue();
+  let mut other = catalogue[1].clone();
+  other.id = 10;
+  catalogue.push(other);
+  let report = discover_installed_mods(temp.path(), &catalogue);
+  let InstalledModInspection::Recognised(found) = &report.files[0].inspection else {
+    panic!("expected recognised metadata");
+  };
+  assert_eq!(found.catalogue_id, None);
+  assert_eq!(
+    found.catalogue_match,
+    CatalogueMatch::Ambiguous { ids: vec![10] }
+  );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_directory_is_reported_as_a_location_issue() {
+  use std::os::unix::fs::PermissionsExt;
+  let temp = tempfile::tempdir().unwrap();
+  let mods = temp.path().join("Mods");
+  fs::create_dir(&mods).unwrap();
+  fs::set_permissions(&mods, fs::Permissions::from_mode(0o000)).unwrap();
+  let denied = fs::read_dir(&mods).is_err();
+  let report = discover_installed_mods(temp.path(), &[]);
+  fs::set_permissions(&mods, fs::Permissions::from_mode(0o700)).unwrap();
+  if denied {
+    assert!(report.files.is_empty());
+    assert!(report.missing_locations.iter().any(|issue| {
+      issue.location == InstalledDllLocation::Mods && issue.kind == MissingLocationKind::Unreadable
+    }));
+  } else {
+    eprintln!("permission check skipped: current user can bypass directory permissions");
   }
 }

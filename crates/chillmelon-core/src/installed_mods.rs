@@ -135,7 +135,13 @@ pub fn discover_installed_mods(
       });
       continue;
     }
-    discover_location_files(&root, location, &catalogue, &mut files);
+    discover_location_files(
+      &root,
+      location,
+      &catalogue,
+      &mut files,
+      &mut missing_locations,
+    );
   }
 
   files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -206,31 +212,44 @@ fn discover_location_files(
   location: InstalledDllLocation,
   catalogue: &CatalogueIndex<'_>,
   files: &mut Vec<InstalledModFile>,
+  missing_locations: &mut Vec<MissingLocationIssue>,
 ) {
   let entries = match fs::read_dir(root) {
     Ok(entries) => entries,
     Err(source) => {
-      files.push(InstalledModFile {
+      missing_locations.push(MissingLocationIssue {
         path: root.to_path_buf(),
         location,
-        inspection: InstalledModInspection::Unreadable {
-          error: source.to_string(),
-        },
+        kind: classify_location_io(&source),
       });
       return;
     }
   };
+  scan_entries(entries, root, location, catalogue, files, missing_locations);
+}
+
+fn scan_entries(
+  entries: impl IntoIterator<Item = io::Result<fs::DirEntry>>,
+  root: &Path,
+  location: InstalledDllLocation,
+  catalogue: &CatalogueIndex<'_>,
+  files: &mut Vec<InstalledModFile>,
+  missing_locations: &mut Vec<MissingLocationIssue>,
+) {
   for entry in entries {
     let entry = match entry {
       Ok(entry) => entry,
-      Err(source) => {
-        files.push(InstalledModFile {
-          path: root.to_path_buf(),
-          location,
-          inspection: InstalledModInspection::Unreadable {
-            error: source.to_string(),
-          },
-        });
+      Err(_) => {
+        if !missing_locations
+          .iter()
+          .any(|issue| issue.location == location)
+        {
+          missing_locations.push(MissingLocationIssue {
+            path: root.to_path_buf(),
+            location,
+            kind: MissingLocationKind::Unreadable,
+          });
+        }
         continue;
       }
     };
@@ -372,4 +391,37 @@ fn is_dll_path(path: &Path) -> bool {
     .and_then(|extension| extension.to_str())
     .map(|extension| extension.eq_ignore_ascii_case("dll"))
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn iterator_errors_preserve_files_and_report_one_location_issue() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("example.dll");
+    fs::write(&path, b"invalid fixture").unwrap();
+    let entry = fs::read_dir(temp.path()).unwrap().next().unwrap();
+    let entries = [
+      Err(io::Error::other("first error")),
+      entry,
+      Err(io::Error::other("second error")),
+    ];
+    let mut files = Vec::new();
+    let mut issues = Vec::new();
+    scan_entries(
+      entries,
+      temp.path(),
+      InstalledDllLocation::Mods,
+      &CatalogueIndex::new(&[]),
+      &mut files,
+      &mut issues,
+    );
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, path);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, MissingLocationKind::Unreadable);
+    assert_eq!(issues[0].location, InstalledDllLocation::Mods);
+  }
 }
