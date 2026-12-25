@@ -251,6 +251,27 @@ fn groups_ambiguous_and_unmatched_duplicates_by_name() {
     for index in 1..=2 {
       fs::write(mods.join(format!("{name}-{index}.dll")), &dll).unwrap();
     }
+
+    #[test]
+    fn duplicated_catalogue_id_is_ambiguous_even_if_only_one_name_matches() {
+      let temp = tempfile::tempdir().unwrap();
+      let mods = temp.path().join("Mods");
+      fs::create_dir(&mods).unwrap();
+      fs::write(mods.join("fixture.dll"), decode_compiler_fixture()).unwrap();
+      let mut catalogue = fixture_catalogue();
+      let mut other = catalogue[1].clone();
+      other.id = 10;
+      catalogue.push(other);
+      let report = discover_installed_mods(temp.path(), &catalogue);
+      let InstalledModInspection::Recognised(found) = &report.files[0].inspection else {
+        panic!("expected recognised metadata");
+      };
+      assert_eq!(found.catalogue_id, None);
+      assert_eq!(
+        found.catalogue_match,
+        CatalogueMatch::Ambiguous { ids: vec![10] }
+      );
+    }
   }
 
   let report = discover_installed_mods(temp.path(), &fixture_catalogue());

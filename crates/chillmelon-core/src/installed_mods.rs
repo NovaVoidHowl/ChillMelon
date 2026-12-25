@@ -314,12 +314,18 @@ fn classify_metadata_error(error: MelonMetadataError) -> InstalledModInspection 
 
 pub(crate) struct CatalogueIndex<'a> {
   names: BTreeMap<&'a str, BTreeSet<i64>>,
+  duplicated_ids: BTreeSet<i64>,
 }
 
 impl<'a> CatalogueIndex<'a> {
   pub(crate) fn new(catalogue: &'a [CatalogueMod]) -> Self {
     let mut names = BTreeMap::<&str, BTreeSet<i64>>::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut duplicated_ids = BTreeSet::new();
     for entry in catalogue {
+      if !seen_ids.insert(entry.id) {
+        duplicated_ids.insert(entry.id);
+      }
       for name in entry
         .aliases
         .iter()
@@ -329,7 +335,10 @@ impl<'a> CatalogueIndex<'a> {
         names.entry(name).or_default().insert(entry.id);
       }
     }
-    Self { names }
+    Self {
+      names,
+      duplicated_ids,
+    }
   }
 
   pub(crate) fn match_metadata(&self, metadata: &[MelonMetadata]) -> CatalogueMatch {
@@ -343,7 +352,7 @@ impl<'a> CatalogueIndex<'a> {
     let ids: Vec<_> = ids.into_iter().collect();
     match ids.as_slice() {
       [] => CatalogueMatch::Unmatched,
-      [id] => CatalogueMatch::Unique { id: *id },
+      [id] if !self.duplicated_ids.contains(id) => CatalogueMatch::Unique { id: *id },
       _ => CatalogueMatch::Ambiguous { ids },
     }
   }
