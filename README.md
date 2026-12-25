@@ -150,9 +150,10 @@ as encoded, without executing MelonLoader's constructor defaults. Multiple recog
 separately. A matching name and assembly reference is not proof of authenticity.
 
 Discovered files are reported individually as recognised, unreadable, malformed or unsupported. Recognised names are
-matched against catalogue version names and mod aliases; a catalogue ID is attached only for a unique match. Unmatched
-and ambiguous names are preserved and reported per file, and duplicate DLLs are kept as separate records with conflict
-entries by recognised mod name.
+matched against catalogue version names and mod aliases; a catalogue ID is attached only when it identifies a unique
+catalogue entry. Unmatched and ambiguous names are preserved and reported per file. Duplicate DLLs remain separate
+records, with conflicts grouped by unique catalogue ID and by exact recognised name. Alias and name groups with the
+same paths are reported once. Directory enumeration failures are reported as location issues.
 
 Use `mod_state(&discovery, &refresh.catalogue)` to view each DLL alongside the supplied catalogue. The core checks
 names again against that snapshot. Each file keeps its inspection details and exact active, broken or retired location

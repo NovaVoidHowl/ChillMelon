@@ -11,7 +11,7 @@ use crate::{
 /// A read-only view retaining scan issues, conflicts, freshness, timestamps and errors.
 #[derive(Debug)]
 pub struct ModStateReport<'a> {
-  /// Grouped by current unique catalogue ID, falling back to exact metadata names.
+  /// Grouped by current unique catalogue ID and exact metadata names.
   pub conflicts: Vec<InstalledModConflict>,
   pub missing_locations: &'a [MissingLocationIssue],
   pub source: &'a CatalogueRefreshState,

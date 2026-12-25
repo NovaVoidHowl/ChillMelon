@@ -182,28 +182,34 @@ pub(crate) fn detect_conflicts<'a>(
     };
     for metadata in &recognised.metadata {
       let name = metadata.name.as_str();
-      let identity = match catalogue_id {
-        Some(id) => Identity::Catalogue(id),
-        None => Identity::Name(name),
-      };
-      let (label, paths) = groups
-        .entry(identity)
-        .or_insert_with(|| (name, BTreeSet::new()));
-      // Pick a stable display name even when different aliases are discovered first.
-      *label = name.min(*label);
-      paths.insert(&file.path);
+      let identities =
+        std::iter::once(Identity::Name(name)).chain(catalogue_id.map(Identity::Catalogue));
+      for identity in identities {
+        let (label, paths) = groups
+          .entry(identity)
+          .or_insert_with(|| (name, BTreeSet::new()));
+        *label = name.min(*label);
+        paths.insert(&file.path);
+      }
     }
   }
 
-  let mut conflicts: Vec<_> = groups
-    .into_values()
-    .filter(|(_, paths)| paths.len() > 1)
-    .map(|(name, paths)| InstalledModConflict {
+  let mut unique = BTreeMap::<Vec<PathBuf>, &str>::new();
+  for (name, paths) in groups.into_values().filter(|(_, paths)| paths.len() > 1) {
+    let paths = paths.into_iter().cloned().collect();
+    unique
+      .entry(paths)
+      .and_modify(|label| *label = name.min(*label))
+      .or_insert(name);
+  }
+  let mut conflicts: Vec<_> = unique
+    .into_iter()
+    .map(|(paths, name)| InstalledModConflict {
       name: name.to_owned(),
-      paths: paths.into_iter().cloned().collect(),
+      paths,
     })
     .collect();
-  conflicts.sort_by(|a, b| a.name.cmp(&b.name));
+  conflicts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.paths.cmp(&b.paths)));
   conflicts
 }
 

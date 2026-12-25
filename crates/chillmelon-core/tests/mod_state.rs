@@ -258,3 +258,34 @@ fn aliases_now_matching_distinct_entries_lose_the_old_conflict() {
   assert!(report.conflicts.is_empty());
   assert_eq!(scan.conflicts.len(), 1);
 }
+
+#[test]
+fn ambiguous_multi_metadata_file_still_conflicts_with_unique_name() {
+  let mut scan = discovery();
+  let mut ambiguous = scan.files[0].clone();
+  ambiguous.path = "Mods/multiple.dll".into();
+  if let InstalledModInspection::Recognised(found) = &mut ambiguous.inspection {
+    found.metadata.push(MelonMetadata {
+      name: "Other Mod".into(),
+      version: "1.0.0".into(),
+      author: "Example".into(),
+    });
+  }
+  scan.files.push(ambiguous);
+  let mut snapshot = fixture();
+  let mut other = snapshot.mods[0].clone();
+  other.id = 43;
+  other.aliases = vec!["Other Mod".into()];
+  other.versions[0].name = "Other Mod".into();
+  snapshot.mods.push(other);
+  let source = CatalogueRefreshState::Fresh(snapshot);
+  let report = mod_state(&scan, &source);
+  assert!(report.conflicts.iter().any(|conflict| {
+    conflict.name == "Example Alias"
+      && conflict.paths
+        == [
+          std::path::PathBuf::from("Mods/example.dll"),
+          "Mods/multiple.dll".into(),
+        ]
+  }));
+}
