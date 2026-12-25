@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/chillmelon-core"]
+resolver = "3"

@@ -1,15 +1,15 @@
 # ChillMelon
 
 > [!WARNING]
-> **Planning only — ChillMelon is not ready to use.**\
-> This project is still in the planning stage.\
+> **Early development — ChillMelon is not ready to use.**\
+> The project is in its initial implementation stage.\
 > It has no runnable application, builds or releases yet.
 
 ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
 to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
 Proton.
 
-[![Project status: planning](https://img.shields.io/badge/status-planning-orange)](https://github.com/NovaVoidHowl/ChillMelon)
+[![Project status: early development](https://img.shields.io/badge/status-early%20development-orange)](https://github.com/NovaVoidHowl/ChillMelon)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Issues](https://img.shields.io/github/issues/NovaVoidHowl/ChillMelon)](https://github.com/NovaVoidHowl/ChillMelon/issues)
 
@@ -50,13 +50,18 @@ The current plan includes:
 - Providing a desktop GUI, a CLI for automation and a separately started local service API, all using shared core
   behaviour and safety rules.
 
-These are goals, not implemented or released features.
+These are goals, not released features. The current core foundation discovers and validates installations, refreshes
+the catalogue and reports installed-mod state. There is not yet a user interface for managing installations.
 
 ## Project Status
 
-**Planning stage.**\
-The repository currently contains project guidance and architecture decision records structure; it does not
-yet contain an application workspace or runnable code. There are no builds, packages or releases to download.
+**Early development.**\
+The repository contains an initial Rust core library and architecture decisions, but no runnable application.
+There are no builds, packages or releases to download.
+
+The foundation inspects game files without modifying them. It can write its own configuration, catalogue cache,
+lock files and empty SQLite database. Installation planning, mod and MelonLoader changes, backups and recovery are
+not implemented. A future CLI will use the shared core.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
@@ -64,7 +69,178 @@ the current direction and remaining open questions; they are not user or install
 ## Architecture and Distribution
 
 The planned application uses Rust and [Iced](https://iced.rs/) for its desktop interface. A shared core is intended to
-serve separate GUI and CLI executables and a headless local service.
+serve separate GUI and CLI executables and a headless local service. The initial core provides read-only Steam
+discovery and checks for the expected game executable and data directory; it does not verify game file authenticity
+or completeness. Discovery reports individual scan errors alongside valid results. Discovery has been checked against
+one real Linux Steam installation; other layouts and Windows still need real-installation validation. On Linux, the
+Steam locator may omit inaccessible candidate Steam roots.
+
+The core can explicitly initialise `~/.chillmelon/config.yaml`, add validated installations, rename them and save a GUI
+selection. On Windows the directory is under the user's home directory and is marked hidden. Configuration access
+uses a separate operating-system lock; saves use a temporary file and atomic replacement. Names are trimmed and
+compared using full Unicode case folding, and saved paths are revalidated when selected. Existing invalid, unsupported
+or unrecognised configuration is reported rather than overwritten. Saved installation paths must be absolute.
+An absent saved path does not prevent adding another installation, while other path-resolution errors are
+reported.
+
+Configuration storage does not yet verify that the application directory and configuration are protected from
+replacement by another local user. An account with write access could change saved settings or installation paths;
+the advisory lock does not prevent this. Establish and test the required cross-platform protection before enabling
+game-file-changing operations.
+
+The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
+Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
+the change check cannot eliminate every race. The core provides a parser and refresh path for the CVR Modding Group
+catalogue response. Refresh fetches over HTTPS, validates with the parser, and replaces the local cache only after
+successful validation by writing a temporary file and atomically replacing the cache file. If refresh fails, it
+reports the error and falls back to any valid cached catalogue as stale with its last successful refresh time; stale
+catalogue data is read-only and does not authorise mod installation or updates. If there is no valid cache, refresh
+reports the failure.
+
+Refresh reads at most 16 MiB of catalogue data and 1 MiB of flag data, plus one byte to detect overflow even
+without a Content-Length header. An oversized catalogue triggers the usual stale-cache fallback. An oversized
+flag list makes markers unavailable without affecting the catalogue.
+
+Requests can overlap. Before fetching, cooperating processes reserve a sequence number in a `.sequence` file
+beside the cache. A persistent `.lock` file protects both reservation and cache replacement. The lock is released
+during network requests. If a later request has already saved a valid catalogue, the earlier caller receives that
+snapshot as stale with a `Superseded` refresh error. Failed requests do not prevent earlier successes from being
+saved. Refresh timestamps are for display only, so clock changes and equal timestamps cannot affect ordering.
+Older caches without sequence numbers remain readable.
+
+The independent flag list follows CVRMelonAssistant's
+[FlagEntry model](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Classes/Mod.cs#L42-L46)
+and [ID matching](https://github.com/Nirv-git/CVRMelonAssistant/blob/f063b183fba80dab3ba2743e22d3d059e72452f6/CVRMelonAssistant/Pages/Mods.xaml.cs#L177-L193).
+Catalogue entries and their versions must be JSON objects. Each flag-list object requires signed 32-bit integers
+`_id` and `flag`. The last flag entry for each ID wins.
+With `FlagListRefreshState::Fresh(flags)`, use `flags.get(&catalogue_mod.id)` to retrieve the raw marker, including
+unknown values. Only a missing key in a fresh list confirms absence. A failed request or any malformed entry makes
+markers unavailable and leaves the catalogue result and cache independent. The offline fixture uses invented values
+in the client format. Marker meanings remain unspecified.
+
+The core can explicitly initialise and validate an empty SQLite
+database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not
+recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
+confirmation; creating one does not resolve interrupted work.
+
+Automated recovery of the original SQLite database and specialised copy-only diagnosis are deferred beyond the initial
+release. Resolving SQLite recovery issues may require manual assistance. Unexpected sidecars are preserved rather than
+silently removed. This does not relax the planned safeguards for game-file backups and recovery.
+
+Power failure during a future file-changing operation remains an unresolved risk. Synthetic process-termination
+tests do not establish power-loss durability. Before enabling game-file changes, the required backup, coordination
+and recovery safeguards must be implemented and verified; uncertain operations must not be silently retried.
+
+The core provides read-only installed-mod discovery and DLL metadata extraction. It scans only direct entries in
+`Mods`, `Mods/Broken`, `Mods/Retired`, `Plugins`, `Plugins/Broken` and `Plugins/Retired` for `.dll` files, keeping
+each file path and location. Discovery is read-only:
+it does not download, move, install or remove files. It uses
+the MIT-licensed [`cildec` 0.1.0](https://crates.io/crates/cildec) to inspect PE and CLI metadata without loading or
+executing the DLL. It recognises assembly-level `MelonLoader.MelonInfoAttribute` and `MelonModInfoAttribute`
+referenced from an assembly named `MelonLoader`, with the `(Type, string, string, string, string)` constructor.
+The `System.Type` parameter must reference `mscorlib`, `System.Runtime`, `System.Private.CoreLib` or `netstandard`;
+these are simple-name checks, not authentication.
+The [upstream MelonInfo definition](https://github.com/LavaGang/MelonLoader/blob/5aff4d9d7c16ae153aad2f1035114dbc2713bf99/MelonLoader/Attributes/MelonInfoAttribute.cs)
+and [legacy definition](https://github.com/LavaGang/MelonLoader/blob/5aff4d9d7c16ae153aad2f1035114dbc2713bf99/MelonLoader/BackwardsCompatibility/Melon/MelonModInfoAttribute.cs)
+are the sources for these forms. The attribute blob layout and serialised strings follow
+[ECMA-335 II.23.3](https://github.com/stakx/ecma-335/blob/master/docs/ii.23.3-custom-attributes.md);
+compressed lengths follow [II.23.2](https://github.com/stakx/ecma-335/blob/master/docs/ii.23.2-blobs-and-signatures.md).
+Numeric version overloads, local Melon attribute definitions, named arguments and null name, version or author are
+reported as unsupported rather than guessed. Named arguments with primitive, string or `System.Type` values are
+checked for truncation before being reported unsupported. Complex named argument types are not fully decoded, so
+their later truncation may also be reported as unsupported. Invalid named argument types and short unterminated
+metadata identifiers are reported as malformed. Unresolvable constructor parents can
+also make an unrelated attribute unsupported. Attribute values, including non-semantic and empty versions, are returned
+as encoded, without executing MelonLoader's constructor defaults. Multiple recognised attributes are returned
+separately. A matching name and assembly reference is not proof of authenticity.
+
+Discovered files are reported individually as recognised, unreadable, malformed or unsupported. Recognised names are
+matched against catalogue version names and mod aliases; a catalogue ID is attached only when it identifies a unique
+catalogue entry. Unmatched and ambiguous names are preserved and reported per file. Duplicate DLLs remain separate
+records, with conflicts grouped by unique catalogue ID and by exact recognised name. Alias and name groups with the
+same paths are reported once. Directory enumeration failures are reported as location issues.
+
+Use `mod_state(&discovery, &refresh.catalogue)` to view each DLL alongside the supplied catalogue. The core checks
+names again against that snapshot. Each file keeps its inspection details and exact active, broken or retired location
+even when the catalogue disagrees. The report retains scan issues and recalculates conflicts using the same
+snapshot as the displayed matches. Files with different aliases conflict when they uniquely match the same ID.
+Entries without a unique installation
+appear in `catalogue_only`. Check `ambiguous_candidate` and scan issues before interpreting a missing match as absence.
+
+The report preserves original version strings and all per-version statuses. It reports a common status only when all
+versions agree, including missing or unrecognised values. The API has no verified rule for selecting the current
+release from multiple versions. Only a fresh, unique match with one metadata record and one catalogue version can
+yield a comparison. Both strings must be plain `major.minor.patch` with unsigned 64-bit decimal components and no
+leading zeroes. Other formats, including pre-releases, give an unknown relationship.
+
+The report retains the refresh outcome, including stale timestamps and errors. Stale data supports browsing with an
+unknown version relationship. An unavailable catalogue leaves local inspection results visible without a current
+match. No result authorises or performs file changes.
+
+Current unresolved questions are documented rather than guessed. Name matching currently uses exact string equality; any
+future case-folding or normalisation policy requires an explicit decision. Nested paths such as `Mods/Desktop/*.dll`
+are intentionally not treated as active mods. If symlink handling needs stricter or broader behaviour, that requires
+an explicit decision.
+
+Inspection limits input to 16 MiB, metadata streams to 32, the sum of declared table rows to 65,536, custom
+attributes to 8,192, local types to 4,096, individual attribute strings to 16 KiB, and total returned text to 1 MiB.
+Table row limits are checked before `cildec` verifies table sortedness. Strict metadata parsing and additional
+limits, including a shared 65,536-step local-constructor lookup budget, can reject otherwise usable DLLs.
+Only indices needed for extraction are checked; this is not a full assembly
+validator. The file API accepts an already-open regular file and a path for I/O error context; the caller controls
+opening and blocking. The reader API reads at most 16 MiB plus one byte, including from growing or non-regular
+streams. Neither API guarantees that a concurrent writer provides a consistent snapshot.
+
+Tests use generated metadata and a compiler-produced synthetic fixture, not real mods or a network service. The
+fixture sources are in `crates/chillmelon-core/tests/fixtures/`; `compiler_fixture.hex` stores its bytes in sparse
+32-byte chunks. To reproduce it offline from the repository root with .NET SDK 8.0.428 and reference pack 8.0.34
+installed at `/usr/share/dotnet`:
+
+```sh
+mkdir -p target/fixture-build
+CSC=/usr/share/dotnet/sdk/8.0.428/Roslyn/bincore/csc.dll
+REF=/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/8.0.34/ref/net8.0/System.Runtime.dll
+SRC=crates/chillmelon-core/tests/fixtures
+dotnet "$CSC" -nologo -noconfig -nostdlib -target:library -deterministic+ \
+  -reference:"$REF" -out:target/fixture-build/MelonLoader.dll "$SRC/melonloader.cs"
+dotnet "$CSC" -nologo -noconfig -nostdlib -target:library -deterministic+ \
+  -reference:"$REF" -reference:target/fixture-build/MelonLoader.dll \
+  -out:target/fixture-build/compiler_fixture.dll "$SRC/compiler_fixture.cs"
+python -c 'from pathlib import Path; b=Path("target/fixture-build/compiler_fixture.dll").read_bytes(); print(len(b)); print("\n".join(f"{i:x}:{b[i:i+32].hex()}" for i in range(0,len(b),32) if any(b[i:i+32])))'
+```
+
+The final command prints the fixture text for comparison; neither compilation nor tests execute the fixture DLL.
+
+On Linux, database initialisation refuses an application directory that is a symbolic link, is not owned by the
+effective user, or does not have `0700` permissions. Validation also checks ownership, permissions and links for the
+database and existing SQLite sidecars. Initialisation on both platforms refuses to replace or discard existing
+sidecars, which may contain recovery data. Linux checks each path component for trusted ownership and replacement
+permissions, and rejects symlinked ancestors; Windows holds directory handles without delete sharing during database
+setup and validation and rejects reparse-point ancestors. These guards target other unprivileged users, not malicious
+processes running as the same user or administrators. Windows setup and validation also check restricted directory,
+database and existing sidecar ACLs. Tightening an existing directory is a separate, explicitly confirmed action that
+can affect permissions on existing children and can partially succeed on failure.
+
+The empty-database bootstrap uses a guarded connection, restricts SQLite temporary storage to memory, and checks its
+live sidecars before committing. Database initialisation, validation and the writable-open check use a persistent
+operating-system lock file to coordinate ChillMelon processes. Stop external SQLite clients before accessing the
+database, as they do not honour this lock.
+
+Validation and the writable-open check refuse existing SQLite sidecars and WAL-mode databases, preserving possible
+recovery data. The writable-open check verifies the database identity and integrity before opening it for writing,
+then closes the connection and releases the lock. A successful check does not authorise a later write. This is not yet
+a general write or recovery API: recovery handling, allowed SQL, durability and crash recovery need further work.
+Sensitive operation and recovery records remain disabled until their protection is established and tested on both
+platforms.
+
+A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
+access to the protected directory, database, lock file and live SQLite sidecars. It passed on a GitHub-hosted Windows
+runner. Impersonation, junction and concurrent-replacement tests also passed in Windows CI, as did the
+guarded-connection, writable-open and lock tests. These results do not qualify other environments.
+
+The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
+ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
+bundled SQLite provides the database engine. Rustix supplies a safe Linux effective-user-ID query.
 
 Planned distribution targets include AUR, DEB, RPM and AppImage packages on Linux, and standalone executables on
 Windows. These formats and platforms are not available yet and will require validation before release.
@@ -72,11 +248,17 @@ Windows. These formats and platforms are not available yet and will require vali
 ## Contributing
 
 Contributions and planning discussions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and
-[PROJECTRULES.md](PROJECTRULES.md) before contributing. Since implementation has not started, contributions currently
-focus on project planning and documentation.
+[PROJECTRULES.md](PROJECTRULES.md) before contributing. The Rust workspace can be checked with `cargo fmt --all --check`,
+`cargo test --workspace --locked` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 
 To report a problem or suggest an idea, [open an issue](https://github.com/NovaVoidHowl/ChillMelon/issues). Please do
 not use issues to request support for installing or running ChillMelon yet.
+
+Pull requests are automatically labelled for changes to ADRs, the core crate, and other documentation. The label
+workflow uses `pull_request_target` without checking out or running pull request code. GitHub's Actions event policy
+must allow that event for the label workflow, and the workflow and its configuration must be on the default branch
+before they can run. The configured labels are removed when they no longer match, even if they were added manually;
+other labels are left unchanged.
 
 ## License
 

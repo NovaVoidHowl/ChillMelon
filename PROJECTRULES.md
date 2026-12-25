@@ -8,6 +8,10 @@ These rules apply to all contributors.
 - Do not use emoji in code or commits, except in code that renders them directly in the user interface.
 - Never bypass or weaken linter rules; fix the documentation or code instead.
 - Use pre-commit to check changed files before committing.
+- Use Conventional Commit subjects for non-merge commits: `type(scope): description`, with an optional scope. Use
+  `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` or `revert` as the type.
+- Use the same Conventional Commit format for pull request titles before merging. For GitHub merge commits, retain the
+  standard `Merge pull request #...` subject and include the pull request title in the message body.
 - Read relevant [architecture decision records](docs/adr/README.md) before making architectural changes. Record new or
   changed significant architectural decisions in `docs/adr/` alongside the change, including their context, alternatives,
   reasoning and consequences. Preserve prior records and identify any decisions they supersede.
