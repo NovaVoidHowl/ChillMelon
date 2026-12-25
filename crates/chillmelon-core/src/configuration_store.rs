@@ -168,8 +168,17 @@ impl ConfigurationStore {
     let canonical = fs::canonicalize(game_path)
       .map_err(|source| io_error("cannot resolve installation", game_path, source))?;
     for existing in &expected.installations {
-      let existing_path = fs::canonicalize(existing.path())
-        .map_err(|source| io_error("cannot resolve saved installation", existing.path(), source))?;
+      let existing_path = match fs::canonicalize(existing.path()) {
+        Ok(path) => path,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+        Err(source) => {
+          return Err(io_error(
+            "cannot resolve saved installation",
+            existing.path(),
+            source,
+          ));
+        }
+      };
       if existing_path == canonical {
         return Err(self.conflict("installation path is already registered"));
       }

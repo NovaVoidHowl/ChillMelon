@@ -176,6 +176,61 @@ fn rejects_conflicting_or_invalid_additions_without_modifying_configuration() {
 }
 
 #[test]
+fn missing_saved_installation_does_not_block_additions_or_duplicate_checks() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let missing = home.path().join("missing");
+  let existing = home.path().join("existing");
+  let new = home.path().join("new");
+  for path in [&missing, &existing, &new] {
+    game(path);
+  }
+  let missing_id = store.add_installation("Missing", &missing).unwrap();
+  store.add_installation("Existing", &existing).unwrap();
+  fs::remove_dir_all(&missing).unwrap();
+
+  assert!(matches!(
+    store.add_installation("Duplicate", &existing),
+    Err(ConfigurationStoreError::Conflict { detail, .. })
+      if detail.contains("already registered")
+  ));
+  let new_id = store.add_installation("New", &new).unwrap();
+  let config = store.load().unwrap();
+  assert_eq!(config.installations().len(), 3);
+  assert_eq!(config.installations()[0].id(), missing_id);
+  assert_eq!(config.installations()[2].id(), new_id);
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_saved_path_errors_other_than_not_found_are_reported() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let parent = home.path().join("parent");
+  let existing = parent.join("game");
+  let new = home.path().join("new");
+  game(&existing);
+  game(&new);
+  store.add_installation("Existing", &existing).unwrap();
+  fs::remove_dir_all(&parent).unwrap();
+  fs::write(&parent, b"not a directory").unwrap();
+  let before = fs::read(home.path().join(".chillmelon/config.yaml")).unwrap();
+  assert!(matches!(
+    store.add_installation("New", &new),
+    Err(ConfigurationStoreError::Io {
+      action: "cannot resolve saved installation",
+      ..
+    })
+  ));
+  assert_eq!(
+    fs::read(home.path().join(".chillmelon/config.yaml")).unwrap(),
+    before
+  );
+}
+
+#[test]
 fn renaming_keeps_identity_and_rejects_names_used_by_another_installation() {
   let home = tempdir().unwrap();
   let store = ConfigurationStore::from_home(home.path());
