@@ -1,3 +1,5 @@
+mod mod_list;
+
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
 use serde_json::{Value, json};
 use std::env;
@@ -5,6 +7,8 @@ use std::process::ExitCode;
 
 const HELP: &str = "Check a ChilloutVR directory without changing files.
 Usage: chillmelon installation validate <path> [--json]
+       chillmelon mod list <game-path> [--json]
+List DLL metadata and scan issues offline. Catalogue identification unavailable.
   --json         Write one JSON result to stdout
   -h, --help     Show this help
   -V, --version  Show the version
@@ -53,7 +57,7 @@ fn main() -> ExitCode {
       json_mode,
       2,
       "invalid_arguments",
-      "Expected installation validate <path>. See --help.",
+      "Expected installation validate <path> or mod list <game-path>. See --help.",
     )
   };
   if duplicate_json {
@@ -61,7 +65,11 @@ fn main() -> ExitCode {
   }
   if let Some((last, prefix)) = words.split_last() {
     if (last == "--help" || last == "-h")
-      && (prefix.is_empty() || prefix == ["installation"] || prefix == ["installation", "validate"])
+      && (prefix.is_empty()
+        || prefix == ["mod"]
+        || prefix == ["mod", "list"]
+        || prefix == ["installation"]
+        || prefix == ["installation", "validate"])
     {
       return success(json_mode, HELP, json!({"help": HELP}));
     }
@@ -77,7 +85,8 @@ fn main() -> ExitCode {
   let [group, action, rest @ ..] = words.as_slice() else {
     return bad_input();
   };
-  if group != "installation" || action != "validate" {
+  let list_mods = group == "mod" && action == "list";
+  if !list_mods && (group != "installation" || action != "validate") {
     return bad_input();
   }
   let path = match rest {
@@ -89,6 +98,7 @@ fn main() -> ExitCode {
     return bad_input();
   }
   match validate_game_directory(path) {
+    Ok(()) if list_mods => mod_list::list(path.as_ref(), json_mode),
     Ok(()) => success(
       json_mode,
       "Valid ChilloutVR directory.",

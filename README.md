@@ -76,10 +76,10 @@ Build with `cargo build --locked -p chillmelon-cli`. Run the resulting binary as
 cargo run --locked -p chillmelon-cli -- installation validate "/path/to/ChilloutVR" --json
 ```
 
-This initial syntax covers validation only. Other commands remain undecided. Use `--help` or `--version` for details.
+Use `--help` or `--version` for details.
 The path is required. Use `--` before a path starting with a dash, placing any options first.
 The CLI calls the core directly. It needs no service or Steam, never prompts, creates no configuration and changes
-no files. It follows symbolic links and checks only for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
+no files. Validation follows symbolic links and checks for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
 It cannot verify authenticity or completeness, manage configuration, plan, apply, install or recover changes.
 
 By default, success goes to stdout and errors to stderr. With `--json`, stdout contains one object even on failure:
@@ -102,6 +102,24 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 
 In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.
 Use codes for automation. Messages can change. Breaking changes require a new schema version.
+
+### List installed mods
+
+Run `chillmelon mod list <game-path> [--json]` with an explicit ChilloutVR directory. The CLI validates it first,
+using the same errors and exit statuses as above. It scans DLLs in `Mods`, `Plugins` and their `Broken` and `Retired`
+folders without executing them. Catalogue identification is unavailable. No catalogue is fetched or checked.
+Recognised metadata describes the DLL and does not establish its catalogue identity or authenticity.
+
+Human output shows files, metadata, inspection failures, scan issues and possible duplicates. In schema 1, `data` has:
+
+- `identification` set to `unavailable`.
+- `files` sorted by path, each with `path` and `inspection`. A `recognised` file has a `metadata` array of
+  `name`, `version` and `author` strings. A `malformed`, `unsupported` or `unreadable` file has an `error` string.
+- `issues` with `path` and `kind` (`missing`, `not_directory` or `unreadable`).
+- `conflicts` with a shared `name` and an array of `paths`. All copies remain listed.
+
+Paths are display strings and may replace invalid Unicode. A completed scan exits 0 even with issues or failed
+inspections. Check both before treating an empty list as proof that no mods exist.
 
 ## Architecture and Distribution
 
