@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early development — ChillMelon is not ready to use.**\
 > The project is in its initial implementation stage.\
-> It has no runnable application, builds or releases yet.
+> Only a read-only CLI is runnable from source. There are no releases yet.
 
 ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
 to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
@@ -18,6 +18,7 @@ Proton.
 - [About the Project](#about-the-project)
 - [Planned Features](#planned-features)
 - [Project Status](#project-status)
+- [Command line](#command-line)
 - [Architecture and Distribution](#architecture-and-distribution)
 - [Contributing](#contributing)
 - [License](#license)
@@ -56,15 +57,51 @@ the catalogue and reports installed-mod state. There is not yet a user interface
 ## Project Status
 
 **Early development.**\
-The repository contains an initial Rust core library and architecture decisions, but no runnable application.
+The repository contains a Rust core library, a small CLI and architecture decisions.
 There are no builds, packages or releases to download.
 
 The foundation inspects game files without modifying them. It can write its own configuration, catalogue cache,
 lock files and empty SQLite database. Installation planning, mod and MelonLoader changes, backups and recovery are
-not implemented. A future CLI will use the shared core.
+not implemented.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
+
+## Command line
+
+Build with `cargo build --locked -p chillmelon-cli`. Run the resulting binary as
+`chillmelon installation validate <path>`, or run directly from the workspace:
+
+```sh
+cargo run --locked -p chillmelon-cli -- installation validate "/path/to/ChilloutVR" --json
+```
+
+This initial syntax covers validation only. Other commands remain undecided. Use `--help` or `--version` for details.
+The path is required. Use `--` before a path starting with a dash, placing any options first.
+The CLI calls the core directly. It needs no service or Steam, never prompts, creates no configuration and changes
+no files. It follows symbolic links and checks only for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
+It cannot verify authenticity or completeness, manage configuration, plan, apply, install or recover changes.
+
+By default, success goes to stdout and errors to stderr. With `--json`, stdout contains one object even on failure:
+
+```json
+{"schema_version": 1, "ok": true, "data": {"valid": true}}
+```
+
+```json
+{"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Expected installation validate <path>."}}
+```
+
+Help and version use a string in `data.help` or `data.version`. Success exits with 0.
+
+| Stable error code | Exit | Meaning |
+| --- | --- | --- |
+| `invalid_arguments` | 2 | Missing, extra or unknown arguments |
+| `invalid_directory` | 2 | Missing path or wrong file type |
+| `inspection_failed` | 1 | Other file system error |
+
+In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.
+Use codes for automation. Messages can change. Breaking changes require a new schema version.
 
 ## Architecture and Distribution
 
