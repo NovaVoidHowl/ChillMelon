@@ -75,6 +75,10 @@ all crash points, real configuration handling or production recovery. They do no
   both stores. Neither atomic YAML replacement nor SQLite transactions provide an atomic transaction across both.
 - Protect YAML updates from conflicting cooperating processes and report failures. External editors do not necessarily
   honour locks; avoid silent overwrites and do not claim locks protect against arbitrary manual edits.
+- Configuration storage currently does not verify that its directory and YAML are protected against replacement by
+  another local user. Such an account can alter saved settings or installation paths; an advisory lock does not prevent
+  this. Define and test appropriate Linux and Windows ownership, access-control and replacement protections before
+  enabling operations that change game files.
 - Design database schemas, migrations, permissions, lock timeouts, operation liveness and recovery before use. Validate
   crash points and durable writes, including Windows and power-loss considerations.
 - Define detailed archive formats, conflict handling for binary files and legacy records, path safety and removal

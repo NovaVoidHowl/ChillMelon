@@ -259,28 +259,33 @@ fn scan_entries(
         continue;
       }
     };
-    let path = entry.path();
-    let kind = match entry.file_type() {
-      Ok(kind) => kind,
-      Err(source) => {
-        files.push(InstalledModFile {
-          path,
-          location,
-          inspection: InstalledModInspection::Unreadable {
-            error: source.to_string(),
-          },
-        });
-        continue;
-      }
-    };
-    if kind.is_file() && is_dll_path(&path) {
-      files.push(InstalledModFile {
-        path: path.clone(),
-        location,
-        inspection: inspect_mod_dll(path, catalogue),
-      });
+    if let Some(file) = inspect_candidate(entry.path(), location, catalogue, || entry.file_type()) {
+      files.push(file);
     }
   }
+}
+
+fn inspect_candidate(
+  path: PathBuf,
+  location: InstalledDllLocation,
+  catalogue: &CatalogueIndex<'_>,
+  file_type: impl FnOnce() -> io::Result<fs::FileType>,
+) -> Option<InstalledModFile> {
+  if !is_dll_path(&path) {
+    return None;
+  }
+  let inspection = match file_type() {
+    Ok(kind) if kind.is_file() => inspect_mod_dll(path.clone(), catalogue),
+    Ok(_) => return None,
+    Err(source) => InstalledModInspection::Unreadable {
+      error: source.to_string(),
+    },
+  };
+  Some(InstalledModFile {
+    path,
+    location,
+    inspection,
+  })
 }
 
 fn inspect_mod_dll(path: PathBuf, catalogue: &CatalogueIndex<'_>) -> InstalledModInspection {
@@ -402,6 +407,28 @@ fn is_dll_path(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn ignores_non_dlls_before_querying_file_type_and_reports_dll_errors() {
+    let catalogue = CatalogueIndex::new(&[]);
+    let location = InstalledDllLocation::Mods;
+    let ignored = inspect_candidate("Mods/readme.txt".into(), location, &catalogue, || {
+      panic!("non-DLL file types must not be queried")
+    });
+    assert!(ignored.is_none());
+
+    let path = PathBuf::from("Mods/example.DLL");
+    let file = inspect_candidate(path.clone(), location, &catalogue, || {
+      Err(io::Error::other("cannot read file type"))
+    })
+    .unwrap();
+    assert_eq!(file.path, path);
+    assert_eq!(file.location, location);
+    assert!(matches!(
+      file.inspection,
+      InstalledModInspection::Unreadable { error } if error.contains("cannot read file type")
+    ));
+  }
 
   #[test]
   fn iterator_errors_preserve_files_and_report_one_location_issue() {

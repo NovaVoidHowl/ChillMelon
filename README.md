@@ -83,6 +83,11 @@ or unrecognised configuration is reported rather than overwritten. Saved install
 An absent saved path does not prevent adding another installation, while other path-resolution errors are
 reported.
 
+Configuration storage does not yet verify that the application directory and configuration are protected from
+replacement by another local user. An account with write access could change saved settings or installation paths;
+the advisory lock does not prevent this. Establish and test the required cross-platform protection before enabling
+game-file-changing operations.
+
 The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
 Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and
 the change check cannot eliminate every race. The core provides a parser and refresh path for the CVR Modding Group
