@@ -3,10 +3,12 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 const CATALOGUE_LIMIT: usize = 16 * 1024 * 1024;
 const FLAG_LIMIT: usize = 1024 * 1024;
@@ -27,6 +29,7 @@ pub struct CatalogueMod {
   pub upload_date: Option<String>,
   pub category: String,
   pub aliases: Vec<String>,
+  #[serde(deserialize_with = "deserialize_object_vec")]
   pub versions: Vec<CatalogueVersion>,
 }
 
@@ -111,7 +114,40 @@ impl Error for CatalogueParseError {
 
 /// Parse a catalogue response without fetching, caching, or otherwise changing data.
 pub fn parse_mod_catalogue(input: &str) -> Result<Vec<CatalogueMod>, CatalogueParseError> {
-  serde_json::from_str(input).map_err(CatalogueParseError)
+  let entries: Vec<ObjectOnly<CatalogueMod>> =
+    serde_json::from_str(input).map_err(CatalogueParseError)?;
+  Ok(entries.into_iter().map(|entry| entry.0).collect())
+}
+
+struct ObjectOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    struct ObjectVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+      type Value = ObjectOnly<T>;
+
+      fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+      }
+
+      fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+        T::deserialize(MapAccessDeserializer::new(map)).map(ObjectOnly)
+      }
+    }
+
+    deserializer.deserialize_map(ObjectVisitor(PhantomData))
+  }
+}
+
+fn deserialize_object_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+  D: Deserializer<'de>,
+  T: Deserialize<'de>,
+{
+  Vec::<ObjectOnly<T>>::deserialize(deserializer)
+    .map(|entries| entries.into_iter().map(|entry| entry.0).collect())
 }
 
 /// A successful, validated catalogue snapshot.

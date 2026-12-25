@@ -140,6 +140,33 @@ fn refresh_uses_valid_cache_as_stale_when_catalogue_service_fails() {
 }
 
 #[test]
+fn positional_catalogue_entries_do_not_replace_a_valid_cache() {
+  let temporary = tempfile::tempdir().unwrap();
+  let cache_path = temporary.path().join("catalogue-cache.json");
+  let first = refresh_catalogue_with_fetcher_at(&cache_path, test_time(100), |url| {
+    if url == MOD_CATALOGUE_URL {
+      Ok(fixture("catalogue-valid.json"))
+    } else {
+      Ok(fixture("flags-valid.json"))
+    }
+  });
+  assert!(matches!(first.catalogue, CatalogueRefreshState::Fresh(_)));
+  let before = fs::read(&cache_path).unwrap();
+  let second = refresh_catalogue_with_fetcher_at(&cache_path, test_time(200), |url| {
+    if url == MOD_CATALOGUE_URL {
+      Ok(r#"[[42,null,null,"Utilities",[],[]]]"#.to_owned())
+    } else {
+      Ok(fixture("flags-valid.json"))
+    }
+  });
+  assert!(matches!(
+    second.catalogue,
+    CatalogueRefreshState::Stale { .. }
+  ));
+  assert_eq!(fs::read(&cache_path).unwrap(), before);
+}
+
+#[test]
 fn refresh_reports_failure_when_service_fails_and_cache_is_missing() {
   let temporary = tempfile::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");

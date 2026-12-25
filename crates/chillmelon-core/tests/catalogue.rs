@@ -162,3 +162,15 @@ fn reports_malformed_json_and_missing_required_fields() {
       .contains("missing field `category`")
   );
 }
+
+#[test]
+fn rejects_positional_catalogue_and_version_entries() {
+  let positional_entry = r#"[[42,null,null,"Utilities",[],[]]]"#;
+  let positional_version = r#"[{
+    "_id": 42, "category": "Utilities", "aliases": [],
+    "versions": [[7,"Example","1.0.0","Mod",null,"Author","Description",
+                  "https://example.invalid","https://example.invalid"]]
+  }]"#;
+  assert!(parse_mod_catalogue(positional_entry).is_err());
+  assert!(parse_mod_catalogue(positional_version).is_err());
+}
