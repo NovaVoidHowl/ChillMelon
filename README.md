@@ -76,11 +76,17 @@ Build with `cargo build --locked -p chillmelon-cli`. Run the resulting binary as
 cargo run --locked -p chillmelon-cli -- installation validate "/path/to/ChilloutVR" --json
 ```
 
-This initial syntax covers validation only. Other commands remain undecided. Use `--help` or `--version` for details.
-The path is required. Use `--` before a path starting with a dash, placing any options first.
-The CLI calls the core directly. It needs no service or Steam, never prompts, creates no configuration and changes
-no files. It follows symbolic links and checks only for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
-It cannot verify authenticity or completeness, manage configuration, plan, apply, install or recover changes.
+Use `--help` or `--version` for details. The CLI calls the core directly without a service, Steam or prompts.
+Validation requires a path. Use `--` before a path starting with a dash, placing any options first.
+It follows symbolic links and checks only for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
+It cannot verify authenticity or completeness.
+
+Run `chillmelon installation list` to print each saved ID, name and path in configuration order.
+With `--json`, `data.installations` holds objects with string fields `id`, `name` and `path`.
+An empty list succeeds with “No saved installations.” or an empty array.
+Listing reads `.chillmelon/config.yaml` under your home directory. Loading an existing file may create
+`config.lock` beside it. Listing ignores the GUI selection and does not check whether saved paths still work.
+Neither command sets up or edits configuration, registers or removes installations, or changes game files.
 
 By default, success goes to stdout and errors to stderr. With `--json`, stdout contains one object even on failure:
 
@@ -89,7 +95,7 @@ By default, success goes to stdout and errors to stderr. With `--json`, stdout c
 ```
 
 ```json
-{"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Expected installation validate <path>."}}
+{"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Expected installation list or installation validate <path>. See --help."}}
 ```
 
 Help and version use a string in `data.help` or `data.version`. Success exits with 0.
@@ -98,6 +104,9 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 | --- | --- | --- |
 | `invalid_arguments` | 2 | Missing, extra or unknown arguments |
 | `invalid_directory` | 2 | Missing path or wrong file type |
+| `configuration_missing` | 2 | No saved configuration. Explicit setup is needed |
+| `invalid_configuration` | 2 | Malformed or unsupported configuration |
+| `configuration_read_failed` | 1 | Home directory, lock or file access failed |
 | `inspection_failed` | 1 | Other file system error |
 
 In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.
