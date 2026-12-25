@@ -50,14 +50,18 @@ The current plan includes:
 - Providing a desktop GUI, a CLI for automation and a separately started local service API, all using shared core
   behaviour and safety rules.
 
-These are goals, not released features. The initial core can discover and validate Steam installations and provides
-configuration storage, but there is not yet a user interface for selecting or managing installations.
+These are goals, not released features. The current core foundation discovers and validates installations, refreshes
+the catalogue and reports installed-mod state. There is not yet a user interface for managing installations.
 
 ## Project Status
 
 **Early development.**\
 The repository contains an initial Rust core library and architecture decisions, but no runnable application.
 There are no builds, packages or releases to download.
+
+The foundation inspects game files without modifying them. It can write its own configuration, catalogue cache,
+lock files and empty SQLite database. Installation planning, mod and MelonLoader changes, backups and recovery are
+not implemented. A future CLI will use the shared core.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
@@ -111,9 +115,13 @@ database, but does not yet store operations, manage recovery, or implement archi
 recreated automatically. Before creating a replacement, callers must warn about possible lost history and obtain
 confirmation; creating one does not resolve interrupted work.
 
-For an initial release, protected copy-only diagnosis of SQLite recovery issues is under consideration. It is not yet
-implemented. Automated recovery of the original SQLite database is a future capability; resolving such issues may
-require manual assistance. This does not relax the planned safeguards for game-file backups and recovery.
+Automated recovery of the original SQLite database and specialised copy-only diagnosis are deferred beyond the initial
+release. Resolving SQLite recovery issues may require manual assistance. Unexpected sidecars are preserved rather than
+silently removed. This does not relax the planned safeguards for game-file backups and recovery.
+
+Power failure during a future file-changing operation remains an unresolved risk. Synthetic process-termination
+tests do not establish power-loss durability. Before enabling game-file changes, the required backup, coordination
+and recovery safeguards must be implemented and verified; uncertain operations must not be silently retried.
 
 The core provides read-only installed-mod discovery and DLL metadata extraction. It scans only direct entries in
 `Mods`, `Mods/Broken`, `Mods/Retired`, `Plugins`, `Plugins/Broken` and `Plugins/Retired` for `.dll` files, keeping
@@ -217,10 +225,9 @@ Sensitive operation and recovery records remain disabled until their protection 
 platforms.
 
 A separate Windows CI experiment creates a temporary standard user on a disposable GitHub-hosted runner and requests
-access to the protected directory, database and live SQLite sidecars. The experiment passed on a GitHub-hosted
-Windows runner. Impersonation, junction and concurrent-replacement tests also passed in subsequent Windows CI. The
-guarded-connection, writable-open and lock tests passed in Windows CI. An extension checking separate-user access to
-the lock file still requires a Windows CI run.
+access to the protected directory, database, lock file and live SQLite sidecars. It passed on a GitHub-hosted Windows
+runner. Impersonation, junction and concurrent-replacement tests also passed in Windows CI, as did the
+guarded-connection, writable-open and lock tests. These results do not qualify other environments.
 
 The YAML parser and lossless editor handle configuration, UUID and OS randomness libraries provide stable identifiers,
 ICU handles Unicode case folding, the home-directory and temporary-file libraries support cross-platform storage, and
