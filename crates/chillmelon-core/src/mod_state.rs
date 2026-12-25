@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::installed_mods::{detect_conflicts, match_catalogue};
+use crate::installed_mods::{CatalogueIndex, detect_conflicts};
 use crate::{
   ApprovalStatus, CatalogueMatch, CatalogueMod, CatalogueRefreshState, InstalledModConflict,
   InstalledModDiscoveryReport, InstalledModFile, InstalledModInspection, MelonMetadata,
@@ -60,6 +60,7 @@ pub fn mod_state<'a>(
     CatalogueRefreshState::Unavailable { .. } => None,
   };
   let entries = catalogue.unwrap_or_default();
+  let catalogue_index = catalogue.map(CatalogueIndex::new);
   let mut by_id = BTreeMap::new();
   for entry in entries {
     // Repeated IDs cannot identify a single entry.
@@ -77,9 +78,10 @@ pub fn mod_state<'a>(
       InstalledModInspection::Recognised(found) => Some(found.metadata.as_slice()),
       _ => None,
     };
-    let mut identification = catalogue
+    let mut identification = catalogue_index
+      .as_ref()
       .zip(metadata)
-      .map(|(mods, items)| match_catalogue(mods, items));
+      .map(|(index, items)| index.match_metadata(items));
     let entry = match &identification {
       Some(CatalogueMatch::Unique { id }) => {
         if let Some(&Some(entry)) = by_id.get(id) {

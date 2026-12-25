@@ -112,6 +112,7 @@ pub fn discover_installed_mods(
   let game_root = game_root.as_ref();
   let mut files = Vec::new();
   let mut missing_locations = Vec::new();
+  let catalogue = CatalogueIndex::new(catalogue);
 
   for location in STANDARD_LOCATIONS {
     let root = game_root.join(location.relative_path());
@@ -134,7 +135,7 @@ pub fn discover_installed_mods(
       });
       continue;
     }
-    discover_location_files(&root, location, catalogue, &mut files);
+    discover_location_files(&root, location, &catalogue, &mut files);
   }
 
   files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -203,7 +204,7 @@ pub(crate) fn detect_conflicts<'a>(
 fn discover_location_files(
   root: &Path,
   location: InstalledDllLocation,
-  catalogue: &[CatalogueMod],
+  catalogue: &CatalogueIndex<'_>,
   files: &mut Vec<InstalledModFile>,
 ) {
   let entries = match fs::read_dir(root) {
@@ -257,7 +258,7 @@ fn discover_location_files(
   }
 }
 
-fn inspect_mod_dll(path: PathBuf, catalogue: &[CatalogueMod]) -> InstalledModInspection {
+fn inspect_mod_dll(path: PathBuf, catalogue: &CatalogueIndex<'_>) -> InstalledModInspection {
   let file = match File::open(&path) {
     Ok(file) => file,
     Err(source) => {
@@ -273,7 +274,7 @@ fn inspect_mod_dll(path: PathBuf, catalogue: &[CatalogueMod]) -> InstalledModIns
           error: MELON_ATTRIBUTE_MISSING.to_owned(),
         };
       }
-      let catalogue_match = match_catalogue(catalogue, &metadata);
+      let catalogue_match = catalogue.match_metadata(&metadata);
       let catalogue_id = match &catalogue_match {
         CatalogueMatch::Unique { id } => Some(*id),
         CatalogueMatch::Unmatched | CatalogueMatch::Ambiguous { .. } => None,
@@ -311,31 +312,39 @@ fn classify_metadata_error(error: MelonMetadataError) -> InstalledModInspection 
   }
 }
 
-pub(crate) fn match_catalogue(
-  catalogue: &[CatalogueMod],
-  metadata: &[MelonMetadata],
-) -> CatalogueMatch {
-  let mut ids = BTreeSet::new();
-  for item in metadata {
+pub(crate) struct CatalogueIndex<'a> {
+  names: BTreeMap<&'a str, BTreeSet<i64>>,
+}
+
+impl<'a> CatalogueIndex<'a> {
+  pub(crate) fn new(catalogue: &'a [CatalogueMod]) -> Self {
+    let mut names = BTreeMap::<&str, BTreeSet<i64>>::new();
     for entry in catalogue {
-      if entry.aliases.iter().any(|alias| alias == &item.name)
-        || entry
-          .versions
-          .iter()
-          .any(|version| version.name == item.name)
+      for name in entry
+        .aliases
+        .iter()
+        .map(String::as_str)
+        .chain(entry.versions.iter().map(|version| version.name.as_str()))
       {
-        ids.insert(entry.id);
+        names.entry(name).or_default().insert(entry.id);
       }
     }
+    Self { names }
   }
-  if ids.is_empty() {
-    CatalogueMatch::Unmatched
-  } else {
+
+  pub(crate) fn match_metadata(&self, metadata: &[MelonMetadata]) -> CatalogueMatch {
+    let names: BTreeSet<_> = metadata.iter().map(|item| item.name.as_str()).collect();
+    let mut ids = BTreeSet::new();
+    for name in names {
+      if let Some(matches) = self.names.get(name) {
+        ids.extend(matches.iter().copied());
+      }
+    }
     let ids: Vec<_> = ids.into_iter().collect();
-    if ids.len() == 1 {
-      CatalogueMatch::Unique { id: ids[0] }
-    } else {
-      CatalogueMatch::Ambiguous { ids }
+    match ids.as_slice() {
+      [] => CatalogueMatch::Unmatched,
+      [id] => CatalogueMatch::Unique { id: *id },
+      _ => CatalogueMatch::Ambiguous { ids },
     }
   }
 }
