@@ -2,28 +2,13 @@ use chillmelon_core::discover_steam_installations;
 use serde_json::json;
 use std::process::ExitCode;
 
-fn terminal_text(text: &str) -> String {
-  let mut result = String::new();
-  for ch in text.chars() {
-    if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
-      result.extend(ch.escape_debug());
-    } else {
-      result.push(ch);
-    }
-  }
-  result
-}
+use super::terminal_text;
 
 pub(super) fn run(json_mode: bool) -> ExitCode {
   let scan = match discover_steam_installations() {
     Ok(scan) => scan,
     Err(error) => {
       let message = format!("Cannot locate Steam: {error}");
-      let message = if json_mode {
-        message
-      } else {
-        terminal_text(&message)
-      };
       return super::failure(json_mode, 1, "steam_discovery_failed", &message);
     }
   };

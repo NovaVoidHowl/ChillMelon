@@ -1,14 +1,19 @@
 mod discover;
+mod installation_list;
 
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
 use serde_json::{Value, json};
 use std::env;
 use std::process::ExitCode;
 
-const HELP: &str = "Find or check ChilloutVR installations without changing files.
+const HELP: &str = "Find, list or check ChilloutVR installations.
+These commands do not edit configuration or game files.
 Usage: chillmelon installation discover [--json]
-  Scan Steam libraries and list installations and scan issues.
-Usage: chillmelon installation validate <path> [--json]
+       chillmelon installation validate <path> [--json]
+       chillmelon installation list [--json]
+  discover       Scan Steam libraries and show scan issues
+  list           Show all saved IDs, names and paths without checking the paths
+                 Loading existing configuration may create config.lock
   --json         Write one JSON result to stdout
   -h, --help     Show this help
   -V, --version  Show the version
@@ -23,6 +28,18 @@ fn success(json_mode: bool, message: &str, data: Value) -> ExitCode {
   ExitCode::SUCCESS
 }
 
+fn terminal_text(text: &str) -> String {
+  let mut result = String::new();
+  for ch in text.chars() {
+    if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+      result.extend(ch.escape_debug());
+    } else {
+      result.push(ch);
+    }
+  }
+  result
+}
+
 fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
   if json_mode {
     println!(
@@ -33,7 +50,7 @@ fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
       })
     );
   } else {
-    eprintln!("{message}");
+    eprintln!("{}", terminal_text(message));
   }
   ExitCode::from(status)
 }
@@ -67,6 +84,7 @@ fn main() -> ExitCode {
     if (last == "--help" || last == "-h")
       && (prefix.is_empty()
         || prefix == ["installation"]
+        || prefix == ["installation", "list"]
         || prefix == ["installation", "validate"]
         || prefix == ["installation", "discover"])
     {
@@ -80,6 +98,9 @@ fn main() -> ExitCode {
         json!({"version": version}),
       );
     }
+  }
+  if words == ["installation", "list"] {
+    return installation_list::run(json_mode);
   }
   let [group, action, rest @ ..] = words.as_slice() else {
     return bad_input();
