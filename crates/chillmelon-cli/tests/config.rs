@@ -1,0 +1,112 @@
+use chillmelon_core::ConfigurationStore;
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+fn run(home: &Path, args: &[&str], status: i32) -> Value {
+  let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
+    .env("HOME", home)
+    .env("USERPROFILE", home)
+    .arg("--json")
+    .args(args)
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(status), "{output:?}");
+  assert!(output.stderr.is_empty());
+  let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+  assert_eq!(result["schema_version"], 1);
+  assert_eq!(result["ok"], status == 0);
+  if status == 0 {
+    result["data"].clone()
+  } else {
+    assert!(!result["error"]["message"].as_str().unwrap().is_empty());
+    result["error"]["code"].clone()
+  }
+}
+
+#[test]
+fn human_commands_require_both_operands_and_print_the_id() {
+  let home = tempdir().unwrap();
+  let game = tempdir().unwrap();
+  fs::write(game.path().join("ChilloutVR.exe"), []).unwrap();
+  fs::create_dir(game.path().join("ChilloutVR_Data")).unwrap();
+  let human = |args: &[&str]| {
+    let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
+      .env("HOME", home.path())
+      .env("USERPROFILE", home.path())
+      .args(args)
+      .output()
+      .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+  };
+  assert!(human(&["config", "setup"]).contains("Created"));
+  assert_eq!(
+    run(home.path(), &["installation", "add", "Test"], 2),
+    "invalid_arguments"
+  );
+  let message = human(&[
+    "installation",
+    "add",
+    "--",
+    "-Test",
+    game.path().to_str().unwrap(),
+  ]);
+  let list = run(home.path(), &["installation", "list"], 0);
+  assert!(message.contains(list["installations"][0]["id"].as_str().unwrap()));
+}
+
+#[test]
+fn setup_is_explicit_and_never_replaces_a_file() {
+  let home = tempdir().unwrap();
+  let root = home.path();
+  let file = root.join(".chillmelon/config.yaml");
+  let add = ["installation", "add", "Test", "."];
+  assert_eq!(run(root, &add, 2), "configuration_missing");
+  assert!(!file.parent().unwrap().exists());
+  let setup = ["config", "setup"];
+  assert_eq!(run(root, &setup, 0), json!({"created": true}));
+  assert_eq!(
+    run(root, &["installation", "list"], 0)["installations"],
+    json!([])
+  );
+  fs::write(&file, "version: 999").unwrap();
+  assert_eq!(run(root, &setup, 3), "configuration_conflict");
+  assert_eq!(run(root, &add, 2), "invalid_configuration");
+  assert_eq!(fs::read_to_string(file).unwrap(), "version: 999");
+}
+
+#[test]
+fn registration_returns_the_saved_id_without_selecting_or_changing_the_game() {
+  let home = tempdir().unwrap();
+  let root = home.path();
+  let game = tempdir().unwrap();
+  let path = game.path().to_str().unwrap();
+  run(root, &["config", "setup"], 0);
+  let add = ["installation", "add", " Straße ", path];
+  assert_eq!(run(root, &add, 2), "invalid_directory");
+  fs::write(game.path().join("ChilloutVR.exe"), b"fixture").unwrap();
+  fs::create_dir(game.path().join("ChilloutVR_Data")).unwrap();
+  let data = run(root, &add, 0);
+  let config = ConfigurationStore::from_home(root).load().unwrap();
+  assert_eq!(config.selected_installation(), None);
+  assert_eq!(config.installations().len(), 1);
+  let saved = &config.installations()[0];
+  assert_eq!(data["id"], saved.id().to_string());
+  assert_eq!(saved.name(), "Straße");
+  assert_eq!(saved.path(), game.path().canonicalize().unwrap());
+  let file = root.join(".chillmelon/config.yaml");
+  let before = fs::read(&file).unwrap();
+  for (name, dir) in [("STRASSE", "."), ("Other", path)] {
+    assert_eq!(
+      run(root, &["installation", "add", name, dir], 3),
+      "configuration_conflict"
+    );
+  }
+  assert_eq!(fs::read(file).unwrap(), before);
+  assert_eq!(fs::read_dir(game.path()).unwrap().count(), 2);
+  assert_eq!(
+    fs::read(game.path().join("ChilloutVR.exe")).unwrap(),
+    b"fixture"
+  );
+}

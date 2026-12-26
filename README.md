@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early development — ChillMelon is not ready to use.**\
 > The project is in its initial implementation stage.\
-> Only a read-only CLI is runnable from source. There are no releases yet.
+> The CLI runs from source and can save settings. There are no releases yet.
 
 ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
 to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
@@ -88,7 +88,21 @@ Listing reads `.chillmelon/config.yaml` under your home directory. Loading an ex
 `config.lock` beside it. A saved GUI selection must name a listed installation.
 Otherwise, listing fails with `invalid_configuration` (exit 2). Listing shows all entries
 without marking the selection or checking whether saved paths still work.
-No command sets up or edits configuration, registers or removes installations, or changes game files.
+
+Run `chillmelon config setup [--json]` once to create an empty configuration.
+Setup never replaces an existing file. JSON returns `data.created` set to `true`.
+Run `chillmelon installation add <name> <game-path> [--json]` to register a directory, for example:
+
+```sh
+chillmelon installation add "Main game" "/games/ChilloutVR"
+```
+
+Place `--` before the name if either value starts with a dash. Put options before `--`.
+Registration requires existing configuration. It validates the game, saves its resolved path and trimmed name,
+and prints the stable UUID (`data.id` as a JSON string). Duplicate names or paths fail.
+Neither command selects a game or edits game files. Both write under `~/.chillmelon`.
+The lock coordinates ChillMelon processes. It cannot stop another local user with write access
+from replacing settings or paths. ChillMelon does not yet verify those permissions.
 
 Run `chillmelon installation discover [--json]` to scan Steam libraries without a target.
 Human output lists each installation and scan issue, or says no installations were found.
@@ -121,6 +135,8 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 | `configuration_missing` | 2 | No saved configuration. Explicit setup is needed |
 | `invalid_configuration` | 2 | Malformed or unsupported configuration |
 | `configuration_read_failed` | 1 | Home directory, lock or file access failed |
+| `configuration_conflict` | 3 | Setup target exists, duplicate name or path, or other store conflict |
+| `configuration_write_failed` | 1 | Setup or registration could not safely save settings |
 | `steam_discovery_failed` | 1 | Could not locate Steam due to an error |
 | `inspection_failed` | 1 | Other file system error |
 
