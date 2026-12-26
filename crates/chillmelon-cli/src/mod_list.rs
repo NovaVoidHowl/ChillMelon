@@ -60,6 +60,9 @@ pub fn list(path: &Path, json_mode: bool) -> ExitCode {
     ));
     conflicts.push(json!({"name": conflict.name, "paths": paths}));
   }
+  for line in &mut lines {
+    *line = super::terminal_text(line);
+  }
   super::success(
     json_mode,
     &lines.join("\n"),

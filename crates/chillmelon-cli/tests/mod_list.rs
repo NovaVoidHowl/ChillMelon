@@ -33,6 +33,7 @@ fn lists_files_and_scan_issues_without_writes() {
   for name in ["z.DLL", "a.dll", "skip.txt"] {
     fs::write(root.join("Mods").join(name), b"invalid").unwrap();
   }
+  fs::write(root.join("Mods/z\u{2028}.DLL"), b"invalid").unwrap();
   let path = root.to_str().unwrap();
   let human = String::from_utf8(run(&[path], 0).stdout).unwrap();
   for text in [
@@ -45,9 +46,11 @@ fn lists_files_and_scan_issues_without_writes() {
   ] {
     assert!(human.contains(text), "{human}");
   }
+  assert!(!human.contains('\u{2028}'));
+  assert!(human.contains(r"z\u{2028}.DLL"));
   let data = &result(&[path, "--json"], 0)["data"];
   assert_eq!(data["identification"], "unavailable");
-  assert_eq!(data["files"].as_array().unwrap().len(), 2);
+  assert_eq!(data["files"].as_array().unwrap().len(), 3);
   let first = &data["files"][0];
   assert_eq!(
     first["path"],
