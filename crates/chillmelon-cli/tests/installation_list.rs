@@ -32,7 +32,9 @@ fn missing_and_invalid_configuration_stay_untouched() {
   let home = tempdir().unwrap();
   let root = home.path();
   let dir = root.join(".chillmelon");
-  assert!(run(root, &["--help"], 0).contains("installation list"));
+  let help = run(root, &["--help"], 0);
+  assert!(help.contains("installation list"));
+  assert!(help.contains("config.lock"));
   assert!(run(root, &["extra"], 2).contains("--help"));
   assert!(run(root, &[], 2).contains("setup"));
   assert_eq!(result(root, 2)["error"]["code"], "configuration_missing");
@@ -56,6 +58,12 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
   fs::write(&file, "version: 1\ninstallations: []\n").unwrap();
   assert!(run(root, &[], 0).contains("No saved installations"));
   assert_eq!(result(root, 0)["data"]["installations"], json!([]));
+  fs::write(
+    &file,
+    json!({"version":1,"installations":[],"selected_installation":"550e8400-e29b-41d4-a716-446655440000"}).to_string(),
+  )
+  .unwrap();
+  assert_eq!(result(root, 2)["error"]["code"], "invalid_configuration");
 
   let mut entries = json!([
     {"id":"550e8400-e29b-41d4-a716-446655440000","name":"Main game","path":root.join("one")},

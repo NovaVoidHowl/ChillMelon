@@ -6,12 +6,14 @@ use serde_json::{Value, json};
 use std::env;
 use std::process::ExitCode;
 
-const HELP: &str = "Find, list or check ChilloutVR installations without changing files.
+const HELP: &str = "Find, list or check ChilloutVR installations.
+These commands do not edit configuration or game files.
 Usage: chillmelon installation discover [--json]
        chillmelon installation validate <path> [--json]
        chillmelon installation list [--json]
   discover       Scan Steam libraries and show scan issues
-  list           Show saved IDs, names and paths without selecting or validating them
+  list           Show all saved IDs, names and paths without checking the paths
+                 Loading existing configuration may create config.lock
   --json         Write one JSON result to stdout
   -h, --help     Show this help
   -V, --version  Show the version

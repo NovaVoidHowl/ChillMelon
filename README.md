@@ -85,7 +85,9 @@ Run `chillmelon installation list` to print each saved ID, name and path in conf
 With `--json`, `data.installations` holds objects with string fields `id`, `name` and `path`.
 An empty list succeeds with “No saved installations.” or an empty array.
 Listing reads `.chillmelon/config.yaml` under your home directory. Loading an existing file may create
-`config.lock` beside it. Listing ignores the GUI selection and does not check whether saved paths still work.
+`config.lock` beside it. A saved GUI selection must name a listed installation.
+Otherwise, listing fails with `invalid_configuration` (exit 2). Listing shows all entries
+without marking the selection or checking whether saved paths still work.
 No command sets up or edits configuration, registers or removes installations, or changes game files.
 
 Run `chillmelon installation discover [--json]` to scan Steam libraries without a target.
