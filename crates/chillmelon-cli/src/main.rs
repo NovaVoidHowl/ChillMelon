@@ -1,5 +1,6 @@
 mod discover;
 mod installation_list;
+mod mod_list;
 
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
 use serde_json::{Value, json};
@@ -11,6 +12,8 @@ These commands do not edit configuration or game files.
 Usage: chillmelon installation discover [--json]
        chillmelon installation validate <path> [--json]
        chillmelon installation list [--json]
+       chillmelon mod list <game-path> [--json]
+  mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
   discover       Scan Steam libraries and show scan issues
   list           Show all saved IDs, names and paths without checking the paths
                  Loading existing configuration may create config.lock
@@ -83,6 +86,8 @@ fn main() -> ExitCode {
   if let Some((last, prefix)) = words.split_last() {
     if (last == "--help" || last == "-h")
       && (prefix.is_empty()
+        || prefix == ["mod"]
+        || prefix == ["mod", "list"]
         || prefix == ["installation"]
         || prefix == ["installation", "list"]
         || prefix == ["installation", "validate"]
@@ -108,7 +113,8 @@ fn main() -> ExitCode {
   if words == ["installation", "discover"] {
     return discover::run(json_mode);
   }
-  if group != "installation" || action != "validate" {
+  let list_mods = group == "mod" && action == "list";
+  if !list_mods && (group != "installation" || action != "validate") {
     return bad_input();
   }
   let path = match rest {
@@ -120,6 +126,7 @@ fn main() -> ExitCode {
     return bad_input();
   }
   match validate_game_directory(path) {
+    Ok(()) if list_mods => mod_list::list(path.as_ref(), json_mode),
     Ok(()) => success(
       json_mode,
       "Valid ChilloutVR directory.",
