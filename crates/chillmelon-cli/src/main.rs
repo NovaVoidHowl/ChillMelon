@@ -1,9 +1,13 @@
+mod discover;
+
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
 use serde_json::{Value, json};
 use std::env;
 use std::process::ExitCode;
 
-const HELP: &str = "Check a ChilloutVR directory without changing files.
+const HELP: &str = "Find or check ChilloutVR installations without changing files.
+Usage: chillmelon installation discover [--json]
+  Scan Steam libraries and list installations and scan issues.
 Usage: chillmelon installation validate <path> [--json]
   --json         Write one JSON result to stdout
   -h, --help     Show this help
@@ -53,7 +57,7 @@ fn main() -> ExitCode {
       json_mode,
       2,
       "invalid_arguments",
-      "Expected installation validate <path>. See --help.",
+      "Invalid arguments. See --help.",
     )
   };
   if duplicate_json {
@@ -61,7 +65,10 @@ fn main() -> ExitCode {
   }
   if let Some((last, prefix)) = words.split_last() {
     if (last == "--help" || last == "-h")
-      && (prefix.is_empty() || prefix == ["installation"] || prefix == ["installation", "validate"])
+      && (prefix.is_empty()
+        || prefix == ["installation"]
+        || prefix == ["installation", "validate"]
+        || prefix == ["installation", "discover"])
     {
       return success(json_mode, HELP, json!({"help": HELP}));
     }
@@ -77,6 +84,9 @@ fn main() -> ExitCode {
   let [group, action, rest @ ..] = words.as_slice() else {
     return bad_input();
   };
+  if words == ["installation", "discover"] {
+    return discover::run(json_mode);
+  }
   if group != "installation" || action != "validate" {
     return bad_input();
   }
