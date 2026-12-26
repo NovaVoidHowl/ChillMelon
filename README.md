@@ -76,7 +76,7 @@ Build with `cargo build --locked -p chillmelon-cli`. Run the resulting binary as
 cargo run --locked -p chillmelon-cli -- installation validate "/path/to/ChilloutVR" --json
 ```
 
-Use `--help` or `--version` for details. The CLI calls the core directly without a service, Steam or prompts.
+Use `--help` or `--version` for details. The CLI calls the core directly without a service or prompts.
 Validation requires a path. Use `--` before a path starting with a dash, placing any options first.
 It follows symbolic links and checks only for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
 It cannot verify authenticity or completeness.
@@ -86,7 +86,19 @@ With `--json`, `data.installations` holds objects with string fields `id`, `name
 An empty list succeeds with “No saved installations.” or an empty array.
 Listing reads `.chillmelon/config.yaml` under your home directory. Loading an existing file may create
 `config.lock` beside it. Listing ignores the GUI selection and does not check whether saved paths still work.
-Neither command sets up or edits configuration, registers or removes installations, or changes game files.
+No command sets up or edits configuration, registers or removes installations, or changes game files.
+
+Run `chillmelon installation discover [--json]` to scan Steam libraries without a target.
+Human output lists each installation and scan issue, or says no installations were found.
+JSON returns two arrays of strings in `data`, for example:
+
+```json
+{"schema_version": 1, "ok": true, "data": {"installations": ["/games/CVR"], "issues": ["Steam library path is not absolute: games"]}}
+```
+
+A completed scan exits with 0 even with no matches or with issues. Check `issues` before assuming the list is complete.
+On Linux the locator may silently skip inaccessible Steam roots. An empty list does not prove Steam is absent.
+Paths use replacement characters for invalid Unicode. Issue text is for display and may change.
 
 By default, success goes to stdout and errors to stderr. With `--json`, stdout contains one object even on failure:
 
@@ -95,7 +107,7 @@ By default, success goes to stdout and errors to stderr. With `--json`, stdout c
 ```
 
 ```json
-{"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Expected installation list or installation validate <path>. See --help."}}
+{"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Invalid arguments. See --help."}}
 ```
 
 Help and version use a string in `data.help` or `data.version`. Success exits with 0.
@@ -107,6 +119,7 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 | `configuration_missing` | 2 | No saved configuration. Explicit setup is needed |
 | `invalid_configuration` | 2 | Malformed or unsupported configuration |
 | `configuration_read_failed` | 1 | Home directory, lock or file access failed |
+| `steam_discovery_failed` | 1 | Could not locate Steam due to an error |
 | `inspection_failed` | 1 | Other file system error |
 
 In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.

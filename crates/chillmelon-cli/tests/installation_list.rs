@@ -57,7 +57,7 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
   assert!(run(root, &[], 0).contains("No saved installations"));
   assert_eq!(result(root, 0)["data"]["installations"], json!([]));
 
-  let entries = json!([
+  let mut entries = json!([
     {"id":"550e8400-e29b-41d4-a716-446655440000","name":"Main game","path":root.join("one")},
     {"id":"550e8400-e29b-41d4-a716-446655440001","name":"Other","path":root.join("two")}
   ]);
@@ -73,5 +73,17 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
     }
     assert!(!Path::new(entry["path"].as_str().unwrap()).exists());
   }
-  assert_eq!(fs::read_to_string(file).unwrap(), source);
+  assert_eq!(fs::read_to_string(&file).unwrap(), source);
+
+  entries[0]["name"] = json!("Main\n\x1b[31m");
+  entries[0]["path"] = json!(root.join("one\tgame"));
+  fs::write(
+    file,
+    json!({"version":1,"installations":entries}).to_string(),
+  )
+  .unwrap();
+  let text = run(root, &[], 0);
+  assert!(text.contains(r"Main\n\u{1b}[31m"));
+  assert!(text.contains(r"one\tgame"));
+  assert_eq!(result(root, 0)["data"]["installations"], entries);
 }
