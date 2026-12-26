@@ -1,3 +1,5 @@
+mod discover;
+mod installation_list;
 mod mod_list;
 
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
@@ -5,10 +7,16 @@ use serde_json::{Value, json};
 use std::env;
 use std::process::ExitCode;
 
-const HELP: &str = "Check a ChilloutVR directory without changing files.
-Usage: chillmelon installation validate <path> [--json]
+const HELP: &str = "Find, list or check ChilloutVR installations.
+These commands do not edit configuration or game files.
+Usage: chillmelon installation discover [--json]
+       chillmelon installation validate <path> [--json]
+       chillmelon installation list [--json]
        chillmelon mod list <game-path> [--json]
-List DLL metadata and scan issues offline. Catalogue identification unavailable.
+  mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
+  discover       Scan Steam libraries and show scan issues
+  list           Show all saved IDs, names and paths without checking the paths
+                 Loading existing configuration may create config.lock
   --json         Write one JSON result to stdout
   -h, --help     Show this help
   -V, --version  Show the version
@@ -23,6 +31,18 @@ fn success(json_mode: bool, message: &str, data: Value) -> ExitCode {
   ExitCode::SUCCESS
 }
 
+fn terminal_text(text: &str) -> String {
+  let mut result = String::new();
+  for ch in text.chars() {
+    if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+      result.extend(ch.escape_debug());
+    } else {
+      result.push(ch);
+    }
+  }
+  result
+}
+
 fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
   if json_mode {
     println!(
@@ -33,7 +53,7 @@ fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
       })
     );
   } else {
-    eprintln!("{message}");
+    eprintln!("{}", terminal_text(message));
   }
   ExitCode::from(status)
 }
@@ -57,7 +77,7 @@ fn main() -> ExitCode {
       json_mode,
       2,
       "invalid_arguments",
-      "Expected installation validate <path> or mod list <game-path>. See --help.",
+      "Invalid arguments. See --help.",
     )
   };
   if duplicate_json {
@@ -69,7 +89,9 @@ fn main() -> ExitCode {
         || prefix == ["mod"]
         || prefix == ["mod", "list"]
         || prefix == ["installation"]
-        || prefix == ["installation", "validate"])
+        || prefix == ["installation", "list"]
+        || prefix == ["installation", "validate"]
+        || prefix == ["installation", "discover"])
     {
       return success(json_mode, HELP, json!({"help": HELP}));
     }
@@ -82,9 +104,15 @@ fn main() -> ExitCode {
       );
     }
   }
+  if words == ["installation", "list"] {
+    return installation_list::run(json_mode);
+  }
   let [group, action, rest @ ..] = words.as_slice() else {
     return bad_input();
   };
+  if words == ["installation", "discover"] {
+    return discover::run(json_mode);
+  }
   let list_mods = group == "mod" && action == "list";
   if !list_mods && (group != "installation" || action != "validate") {
     return bad_input();
