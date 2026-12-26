@@ -30,7 +30,10 @@ fn discover_help_and_invalid_input() {
 #[test]
 fn partial_scan_keeps_paths_and_issues() {
   use std::fs;
-  let home = tempfile::tempdir().unwrap();
+  let home = tempfile::Builder::new()
+    .prefix("test\n\x1b[31m")
+    .tempdir()
+    .unwrap();
   let root = home.path().join(".steam/steam");
   let apps = root.join("steamapps");
   let game = apps.join("common/CVR");
@@ -58,7 +61,9 @@ fn partial_scan_keeps_paths_and_issues() {
   let human = command.output().unwrap();
   assert!(human.status.success());
   let text = String::from_utf8(human.stdout).unwrap();
-  assert!(text.contains(game.to_str().unwrap()));
+  assert!(text.contains(r"test\n\u{1b}[31m"));
+  assert_eq!(text.lines().count(), 2);
+  assert!(!text.contains('\x1b'));
   assert!(text.contains("relative"));
   let output = command.arg("--json").output().unwrap();
   assert!(output.status.success());
