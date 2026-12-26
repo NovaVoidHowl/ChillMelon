@@ -139,6 +139,7 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 | `configuration_write_failed` | 1 | Setup or registration could not safely save settings |
 | `steam_discovery_failed` | 1 | Could not locate Steam due to an error |
 | `inspection_failed` | 1 | Other file system error |
+| `catalogue_unavailable` | 1 | No usable catalogue snapshot |
 
 In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.
 Use codes for automation. Messages can change. Breaking changes require a new schema version.
@@ -160,6 +161,28 @@ Human output shows files, metadata, inspection failures, scan issues and possibl
 
 Paths are display strings and may replace invalid Unicode. A completed scan exits 0 even with issues or failed
 inspections. Check both before treating an empty list as proof that no mods exist.
+
+### Catalogue browsing
+
+```sh
+chillmelon catalogue refresh <cache-directory> [--json]
+chillmelon catalogue list <cache-directory> [--json]
+```
+
+Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
+`catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
+GitHub flag list over HTTPS. These side files can change even on failure. A validated response atomically replaces
+`catalogue.json` via a temporary file. Use an empty directory initially to avoid replacing unrelated files.
+Refresh displays the result. List only reads the saved catalogue, without network access or writes.
+Neither command checks installed mods, creates plans or installs anything.
+
+Both return schema 1 `data` with `state` (`fresh` after successful refresh, `stale` for any cached result),
+`last_successful_refresh_unix_seconds`, nullable `refresh_error` and `flag_error` messages, `flags` and `mods`.
+Each mod has `id`, nullable `name`, `category`, `aliases`, `flag` and `versions` in source order. Versions give
+`id`, `name`, `version` and `author`. When `flags` is `fresh`, a null flag means absent and zero is a raw marker.
+Flags are never cached. Offline or failed flags mean `unknown` and null markers, independent of catalogue state.
+A usable result exits 0 even on fallback. Check `state` before relying on freshness. Missing or invalid data
+without a usable fallback gives `catalogue_unavailable` (exit 1). Invalid arguments exit 2.
 
 ## Architecture and Distribution
 
