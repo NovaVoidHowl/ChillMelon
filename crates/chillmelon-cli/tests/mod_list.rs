@@ -1,5 +1,7 @@
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::tempdir;
 
@@ -22,6 +24,28 @@ fn result(args: &[&str], status: i32) -> Value {
   value
 }
 
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (fs::FileType, Vec<u8>)> {
+  let mut entries = BTreeMap::new();
+  let mut dirs = vec![root.to_path_buf()];
+  while let Some(dir) = dirs.pop() {
+    for entry in fs::read_dir(dir).unwrap() {
+      let entry = entry.unwrap();
+      let path = entry.path();
+      let kind = entry.file_type().unwrap();
+      let bytes = if kind.is_file() {
+        fs::read(&path).unwrap()
+      } else {
+        Vec::new()
+      };
+      entries.insert(path.strip_prefix(root).unwrap().to_owned(), (kind, bytes));
+      if kind.is_dir() {
+        dirs.push(path);
+      }
+    }
+  }
+  entries
+}
+
 #[test]
 fn lists_files_and_scan_issues_without_writes() {
   let dir = tempdir().unwrap();
@@ -35,7 +59,9 @@ fn lists_files_and_scan_issues_without_writes() {
   }
   fs::write(root.join("Mods/z\u{2028}.DLL"), b"invalid").unwrap();
   let path = root.to_str().unwrap();
+  let before = snapshot(root);
   let human = String::from_utf8(run(&[path], 0).stdout).unwrap();
+  assert_eq!(snapshot(root), before);
   for text in [
     "a.dll",
     "z.DLL",
@@ -49,6 +75,7 @@ fn lists_files_and_scan_issues_without_writes() {
   assert!(!human.contains('\u{2028}'));
   assert!(human.contains(r"z\u{2028}.DLL"));
   let data = &result(&[path, "--json"], 0)["data"];
+  assert_eq!(snapshot(root), before);
   assert_eq!(data["identification"], "unavailable");
   assert_eq!(data["files"].as_array().unwrap().len(), 3);
   let first = &data["files"][0];
@@ -61,11 +88,6 @@ fn lists_files_and_scan_issues_without_writes() {
   assert_eq!(data["issues"].as_array().unwrap().len(), 5);
   assert_eq!(data["issues"][0]["kind"], "missing");
   assert_eq!(data["issues"][2]["kind"], "not_directory");
-  assert_eq!(fs::read_dir(root).unwrap().count(), 4);
-  assert_eq!(
-    fs::read(root.join("Mods").join("a.dll")).unwrap(),
-    b"invalid"
-  );
 }
 
 #[test]
