@@ -128,6 +128,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chillmelon-cli"
+version = "0.1.0"
+dependencies = [
+ "chillmelon-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chillmelon-core"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,133 @@
+mod discover;
+mod installation_list;
+
+use chillmelon_core::{GameDirectoryError, validate_game_directory};
+use serde_json::{Value, json};
+use std::env;
+use std::process::ExitCode;
+
+const HELP: &str = "Find, list or check ChilloutVR installations.
+These commands do not edit configuration or game files.
+Usage: chillmelon installation discover [--json]
+       chillmelon installation validate <path> [--json]
+       chillmelon installation list [--json]
+  discover       Scan Steam libraries and show scan issues
+  list           Show all saved IDs, names and paths without checking the paths
+                 Loading existing configuration may create config.lock
+  --json         Write one JSON result to stdout
+  -h, --help     Show this help
+  -V, --version  Show the version
+Use -- before a path starting with a dash.";
+
+fn success(json_mode: bool, message: &str, data: Value) -> ExitCode {
+  if json_mode {
+    println!("{}", json!({"schema_version": 1, "ok": true, "data": data}));
+  } else {
+    println!("{message}");
+  }
+  ExitCode::SUCCESS
+}
+
+fn terminal_text(text: &str) -> String {
+  let mut result = String::new();
+  for ch in text.chars() {
+    if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+      result.extend(ch.escape_debug());
+    } else {
+      result.push(ch);
+    }
+  }
+  result
+}
+
+fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
+  if json_mode {
+    println!(
+      "{}",
+      json!({
+        "schema_version": 1, "ok": false,
+        "error": {"code": code, "message": message}
+      })
+    );
+  } else {
+    eprintln!("{}", terminal_text(message));
+  }
+  ExitCode::from(status)
+}
+
+fn main() -> ExitCode {
+  let mut words = Vec::new();
+  let mut json_mode = false;
+  let mut duplicate_json = false;
+  let mut literal = false;
+  for arg in env::args_os().skip(1) {
+    if !literal && arg == "--json" {
+      duplicate_json |= json_mode;
+      json_mode = true;
+    } else {
+      literal |= arg == "--";
+      words.push(arg);
+    }
+  }
+  let bad_input = || {
+    failure(
+      json_mode,
+      2,
+      "invalid_arguments",
+      "Invalid arguments. See --help.",
+    )
+  };
+  if duplicate_json {
+    return bad_input();
+  }
+  if let Some((last, prefix)) = words.split_last() {
+    if (last == "--help" || last == "-h")
+      && (prefix.is_empty()
+        || prefix == ["installation"]
+        || prefix == ["installation", "list"]
+        || prefix == ["installation", "validate"]
+        || prefix == ["installation", "discover"])
+    {
+      return success(json_mode, HELP, json!({"help": HELP}));
+    }
+    if prefix.is_empty() && (last == "--version" || last == "-V") {
+      let version = env!("CARGO_PKG_VERSION");
+      return success(
+        json_mode,
+        &format!("chillmelon {version}"),
+        json!({"version": version}),
+      );
+    }
+  }
+  if words == ["installation", "list"] {
+    return installation_list::run(json_mode);
+  }
+  let [group, action, rest @ ..] = words.as_slice() else {
+    return bad_input();
+  };
+  if words == ["installation", "discover"] {
+    return discover::run(json_mode);
+  }
+  if group != "installation" || action != "validate" {
+    return bad_input();
+  }
+  let path = match rest {
+    [path] if !path.as_encoded_bytes().starts_with(b"-") => path,
+    [separator, path] if separator == "--" => path,
+    _ => return bad_input(),
+  };
+  if path.is_empty() {
+    return bad_input();
+  }
+  match validate_game_directory(path) {
+    Ok(()) => success(
+      json_mode,
+      "Valid ChilloutVR directory.",
+      json!({"valid": true}),
+    ),
+    Err(err @ GameDirectoryError::Io { .. }) => {
+      failure(json_mode, 1, "inspection_failed", &err.to_string())
+    }
+    Err(err) => failure(json_mode, 2, "invalid_directory", &err.to_string()),
+  }
+}
