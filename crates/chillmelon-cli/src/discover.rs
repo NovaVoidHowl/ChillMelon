@@ -25,14 +25,16 @@ pub(super) fn run(json_mode: bool) -> ExitCode {
       json!({"installations": installations, "issues": issues}),
     );
   }
-  if installations.is_empty() {
-    println!("No ChilloutVR installations found.");
-  }
-  for path in installations {
-    println!("Installation: {}", terminal_text(&path));
-  }
-  for issue in issues {
-    println!("Scan issue: {}", terminal_text(&issue));
-  }
-  ExitCode::SUCCESS
+  super::stdout(|out| {
+    if installations.is_empty() {
+      writeln!(out, "No ChilloutVR installations found.")?;
+    }
+    for path in installations {
+      writeln!(out, "Installation: {}", terminal_text(&path))?;
+    }
+    for issue in issues {
+      writeln!(out, "Scan issue: {}", terminal_text(&issue))?;
+    }
+    Ok(())
+  })
 }

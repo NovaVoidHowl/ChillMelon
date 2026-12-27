@@ -8,6 +8,7 @@ mod mod_state;
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
 use serde_json::{Value, json};
 use std::env;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 const HELP: &str = "Check ChilloutVR installations and browse mods.
@@ -39,13 +40,34 @@ Usage: chillmelon installation discover [--json]
   -V, --version  Show the version
 Use -- before a path starting with a dash.";
 
-fn success(json_mode: bool, message: &str, data: Value) -> ExitCode {
-  if json_mode {
-    println!("{}", json!({"schema_version": 1, "ok": true, "data": data}));
-  } else {
-    println!("{message}");
+fn output(
+  mut writer: impl Write,
+  status: ExitCode,
+  render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> ExitCode {
+  match render(&mut writer).and_then(|()| writer.flush()) {
+    Ok(()) => status,
+    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => status,
+    Err(_) => ExitCode::FAILURE,
   }
-  ExitCode::SUCCESS
+}
+
+fn stdout(render: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> ExitCode {
+  output(io::stdout().lock(), ExitCode::SUCCESS, render)
+}
+
+fn success(json_mode: bool, message: &str, data: Value) -> ExitCode {
+  stdout(|out| {
+    if json_mode {
+      writeln!(
+        out,
+        "{}",
+        json!({"schema_version": 1, "ok": true, "data": data})
+      )
+    } else {
+      writeln!(out, "{message}")
+    }
+  })
 }
 
 fn terminal_text(text: &str) -> String {
@@ -62,17 +84,21 @@ fn terminal_text(text: &str) -> String {
 
 fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
   if json_mode {
-    println!(
-      "{}",
-      json!({
-        "schema_version": 1, "ok": false,
-        "error": {"code": code, "message": message}
-      })
-    );
+    output(io::stdout().lock(), ExitCode::from(status), |out| {
+      writeln!(
+        out,
+        "{}",
+        json!({
+          "schema_version": 1, "ok": false,
+          "error": {"code": code, "message": message}
+        })
+      )
+    })
   } else {
-    eprintln!("{}", terminal_text(message));
+    output(io::stderr().lock(), ExitCode::from(status), |out| {
+      writeln!(out, "{}", terminal_text(message))
+    })
   }
-  ExitCode::from(status)
 }
 
 fn main() -> ExitCode {

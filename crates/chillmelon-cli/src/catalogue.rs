@@ -79,11 +79,7 @@ pub fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> E
   if json_mode {
     return success(true, "", value);
   }
-  print_catalogue(&value, true);
-  if value["mods"].as_array().is_some_and(Vec::is_empty) {
-    println!("No matches.");
-  }
-  ExitCode::SUCCESS
+  super::stdout(|out| print_catalogue(out, &value, true))
 }
 
 fn display(result: Result<Value, String>, json_mode: bool) -> ExitCode {
@@ -95,10 +91,7 @@ fn display(result: Result<Value, String>, json_mode: bool) -> ExitCode {
       &format!("Catalogue unavailable: {message}"),
     ),
     Ok(value) if json_mode => success(true, "", value),
-    Ok(value) => {
-      print_catalogue(&value, false);
-      ExitCode::SUCCESS
-    }
+    Ok(value) => super::stdout(|out| print_catalogue(out, &value, false)),
   }
 }
 
@@ -177,17 +170,22 @@ fn data(
   })
 }
 
-fn print_catalogue(data: &Value, show_aliases: bool) {
+fn print_catalogue(
+  out: &mut dyn std::io::Write,
+  data: &Value,
+  show_aliases: bool,
+) -> std::io::Result<()> {
   let known = data["flags"] == "fresh";
-  println!(
+  writeln!(
+    out,
     "Catalogue: {} (last refresh: {} Unix seconds). Flags: {}.",
     data["state"].as_str().unwrap_or_default(),
     data["last_successful_refresh_unix_seconds"],
     if known { "fresh" } else { "unknown" }
-  );
+  )?;
   for field in ["refresh_error", "flag_error"] {
     if let Some(message) = data[field].as_str() {
-      println!("{}", terminal_text(message));
+      writeln!(out, "{}", terminal_text(message))?;
     }
   }
   for item in data["mods"].as_array().into_iter().flatten() {
@@ -196,33 +194,41 @@ fn print_catalogue(data: &Value, show_aliases: bool) {
       None if known => "absent".into(),
       None => "unknown".into(),
     };
-    println!(
+    writeln!(
+      out,
       "{}: {} [{}] flag: {flag}",
       item["id"],
       terminal_text(item["name"].as_str().unwrap_or("(unnamed)")),
       terminal_text(item["category"].as_str().unwrap_or_default())
-    );
+    )?;
     if show_aliases {
       for alias in item["aliases"].as_array().into_iter().flatten() {
-        println!(
+        writeln!(
+          out,
           "  Alias: {}",
           terminal_text(alias.as_str().unwrap_or_default())
-        );
+        )?;
       }
     }
     for v in item["versions"].as_array().into_iter().flatten() {
-      println!(
+      writeln!(
+        out,
         "  {} {} by {}",
         terminal_text(v["name"].as_str().unwrap_or_default()),
         terminal_text(v["version"].as_str().unwrap_or_default()),
         terminal_text(v["author"].as_str().unwrap_or_default())
-      );
+      )?;
       if let Some(status) = v["approval_status"].as_str() {
-        println!(
+        writeln!(
+          out,
           "    Approval: {status}. {}",
           terminal_text(v["description"].as_str().unwrap_or_default())
-        );
+        )?;
       }
     }
   }
+  if show_aliases && data["mods"].as_array().is_some_and(Vec::is_empty) {
+    writeln!(out, "No matches.")?;
+  }
+  Ok(())
 }

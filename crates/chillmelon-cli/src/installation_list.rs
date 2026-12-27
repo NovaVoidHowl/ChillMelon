@@ -25,16 +25,19 @@ pub fn run(json_mode: bool) -> ExitCode {
     return success(true, "", json!({"installations": installations}));
   }
 
-  if entries.is_empty() {
-    println!("No saved installations.");
-  }
-  for entry in entries {
-    println!(
-      "{}\t{}\t{}",
-      entry.id(),
-      terminal_text(entry.name()),
-      terminal_text(&entry.path().to_string_lossy())
-    );
-  }
-  ExitCode::SUCCESS
+  super::stdout(|out| {
+    if entries.is_empty() {
+      writeln!(out, "No saved installations.")?;
+    }
+    for entry in entries {
+      writeln!(
+        out,
+        "{}\t{}\t{}",
+        entry.id(),
+        terminal_text(entry.name()),
+        terminal_text(&entry.path().to_string_lossy())
+      )?;
+    }
+    Ok(())
+  })
 }
