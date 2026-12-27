@@ -110,3 +110,56 @@ fn registration_returns_the_saved_id_without_selecting_or_changing_the_game() {
     b"fixture"
   );
 }
+
+#[test]
+fn setup_cannot_write_through_a_regular_file() {
+  let home = tempdir().unwrap();
+  fs::write(home.path().join(".chillmelon"), b"keep").unwrap();
+  assert_eq!(
+    run(home.path(), &["config", "setup"], 1),
+    "configuration_write_failed"
+  );
+}
+
+#[test]
+fn lock_errors_are_read_failures_for_all_config_commands() {
+  let home = tempdir().unwrap();
+  let root = home.path();
+  let dir = root.join(".chillmelon");
+  fs::create_dir_all(dir.join("config.lock")).unwrap();
+  fs::write(dir.join("config.yaml"), "version: 1\ninstallations: []\n").unwrap();
+  for args in [
+    &["config", "setup"][..],
+    &["installation", "add", "Test", "."],
+    &["installation", "list"],
+  ] {
+    assert_eq!(run(root, args, 1), "configuration_read_failed");
+  }
+}
+
+#[cfg(unix)]
+#[test]
+fn unresolved_saved_game_is_an_inspection_failure() {
+  let home = tempdir().unwrap();
+  let root = home.path();
+  let parent = root.join("parent");
+  let saved = parent.join("game");
+  let new = root.join("new");
+  for game in [&saved, &new] {
+    fs::create_dir_all(game.join("ChilloutVR_Data")).unwrap();
+    fs::write(game.join("ChilloutVR.exe"), []).unwrap();
+  }
+  let store = ConfigurationStore::from_home(root);
+  store.setup().unwrap();
+  store.add_installation("Saved", saved).unwrap();
+  fs::rename(&parent, root.join("moved")).unwrap();
+  fs::write(parent, []).unwrap();
+  assert_eq!(
+    run(
+      root,
+      &["installation", "add", "New", new.to_str().unwrap()],
+      1
+    ),
+    "inspection_failed"
+  );
+}

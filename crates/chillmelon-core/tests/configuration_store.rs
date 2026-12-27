@@ -42,7 +42,10 @@ fn setup_is_explicit_and_never_overwrites_existing_configuration() {
   assert!(config.installations().is_empty());
   assert!(config.selected_installation().is_none());
   let before = fs::read(&path).unwrap();
-  assert!(store.setup().is_err());
+  assert!(matches!(
+    store.setup(),
+    Err(ConfigurationStoreError::Conflict { .. })
+  ));
   assert_eq!(fs::read(path).unwrap(), before);
 }
 
@@ -219,7 +222,7 @@ fn inaccessible_saved_path_errors_other_than_not_found_are_reported() {
   let before = fs::read(home.path().join(".chillmelon/config.yaml")).unwrap();
   assert!(matches!(
     store.add_installation("New", &new),
-    Err(ConfigurationStoreError::Io {
+    Err(ConfigurationStoreError::Resolution {
       action: "cannot resolve saved installation",
       ..
     })
