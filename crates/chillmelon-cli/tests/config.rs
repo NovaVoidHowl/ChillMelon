@@ -163,3 +163,19 @@ fn unresolved_saved_game_is_an_inspection_failure() {
     "inspection_failed"
   );
 }
+
+#[test]
+fn invalid_utf8_is_rejected_without_replacing_the_configuration() {
+  let home = tempdir().unwrap();
+  let root = home.path();
+  let file = root.join(".chillmelon/config.yaml");
+  fs::create_dir(file.parent().unwrap()).unwrap();
+  fs::write(&file, [0xff]).unwrap();
+  for args in [
+    &["installation", "list"][..],
+    &["installation", "add", "Test", "."],
+  ] {
+    assert_eq!(run(root, args, 2), "invalid_configuration");
+    assert_eq!(fs::read(&file).unwrap(), [0xff]);
+  }
+}

@@ -31,6 +31,11 @@ pub fn add(json_mode: bool, name: &str, path: &Path) -> ExitCode {
 pub(super) fn report(json_mode: bool, error: StoreError) -> ExitCode {
   let (status, code) = match &error {
     StoreError::Configuration(ConfigurationError::Missing { .. }) => (2, "configuration_missing"),
+    StoreError::Configuration(ConfigurationError::Io { source, .. })
+      if source.kind() == std::io::ErrorKind::InvalidData =>
+    {
+      (2, "invalid_configuration")
+    }
     StoreError::HomeUnavailable
     | StoreError::Lock { .. }
     | StoreError::Configuration(ConfigurationError::Io { .. }) => (1, "configuration_read_failed"),
