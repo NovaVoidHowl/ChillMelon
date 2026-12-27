@@ -1,3 +1,4 @@
+mod config;
 mod discover;
 mod installation_list;
 mod mod_list;
@@ -8,11 +9,15 @@ use std::env;
 use std::process::ExitCode;
 
 const HELP: &str = "Find, list or check ChilloutVR installations.
-These commands do not edit configuration or game files.
+Only setup and add write settings. No command edits game files.
 Usage: chillmelon installation discover [--json]
+       chillmelon config setup [--json]
+       chillmelon installation add <name> <game-path> [--json]
        chillmelon installation validate <path> [--json]
        chillmelon installation list [--json]
        chillmelon mod list <game-path> [--json]
+  setup          Create empty configuration without replacing an existing file
+  add            Save a validated directory and print its ID. Use -- before the name for dash-prefixed values.
   mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
   discover       Scan Steam libraries and show scan issues
   list           Show all saved IDs, names and paths without checking the paths
@@ -86,6 +91,9 @@ fn main() -> ExitCode {
   if let Some((last, prefix)) = words.split_last() {
     if (last == "--help" || last == "-h")
       && (prefix.is_empty()
+        || prefix == ["config"]
+        || prefix == ["config", "setup"]
+        || prefix == ["installation", "add"]
         || prefix == ["mod"]
         || prefix == ["mod", "list"]
         || prefix == ["installation"]
@@ -104,12 +112,35 @@ fn main() -> ExitCode {
       );
     }
   }
+  if words == ["config", "setup"] {
+    return config::setup(json_mode);
+  }
   if words == ["installation", "list"] {
     return installation_list::run(json_mode);
   }
   let [group, action, rest @ ..] = words.as_slice() else {
     return bad_input();
   };
+  if group == "installation" && action == "add" {
+    let (name, path) = match rest {
+      [name, path]
+        if !rest
+          .iter()
+          .any(|arg| arg.as_encoded_bytes().starts_with(b"-")) =>
+      {
+        (name, path)
+      }
+      [separator, name, path] if separator == "--" => (name, path),
+      _ => return bad_input(),
+    };
+    let Some(name) = name.to_str() else {
+      return bad_input();
+    };
+    if name.trim().is_empty() || path.is_empty() {
+      return bad_input();
+    }
+    return config::add(json_mode, name, path.as_ref());
+  }
   if words == ["installation", "discover"] {
     return discover::run(json_mode);
   }

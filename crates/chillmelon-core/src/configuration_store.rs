@@ -34,6 +34,15 @@ pub enum ConfigurationStoreError {
     path: PathBuf,
     source: io::Error,
   },
+  Resolution {
+    action: &'static str,
+    path: PathBuf,
+    source: io::Error,
+  },
+  Lock {
+    path: PathBuf,
+    source: io::Error,
+  },
   InvalidInstallation {
     path: PathBuf,
     source: GameDirectoryError,
@@ -56,7 +65,19 @@ impl fmt::Display for ConfigurationStoreError {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Configuration(source) => source.fmt(formatter),
-      Self::Io {
+      Self::Lock { path, source } => {
+        write!(
+          formatter,
+          "cannot acquire configuration lock {}: {source}",
+          path.display()
+        )
+      }
+      Self::Resolution {
+        action,
+        path,
+        source,
+      }
+      | Self::Io {
         action,
         path,
         source,
@@ -94,7 +115,9 @@ impl Error for ConfigurationStoreError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
       Self::Configuration(source) => Some(source),
-      Self::Io { source, .. } => Some(source),
+      Self::Io { source, .. } | Self::Resolution { source, .. } | Self::Lock { source, .. } => {
+        Some(source)
+      }
       Self::InvalidInstallation { source, .. } => Some(source),
       _ => None,
     }
@@ -134,9 +157,13 @@ impl ConfigurationStore {
       .write_all(INITIAL_CONFIGURATION.as_bytes())
       .and_then(|()| temporary.as_file().sync_all())
       .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
-    temporary
-      .persist_noclobber(&path)
-      .map_err(|error| io_error("cannot create configuration", &path, error.error))?;
+    temporary.persist_noclobber(&path).map_err(|error| {
+      if error.error.kind() == io::ErrorKind::AlreadyExists {
+        self.conflict("configuration already exists")
+      } else {
+        io_error("cannot create configuration", &path, error.error)
+      }
+    })?;
     Ok(())
   }
 
@@ -165,18 +192,22 @@ impl ConfigurationStore {
         source,
       }
     })?;
-    let canonical = fs::canonicalize(game_path)
-      .map_err(|source| io_error("cannot resolve installation", game_path, source))?;
+    let canonical =
+      fs::canonicalize(game_path).map_err(|source| ConfigurationStoreError::Resolution {
+        action: "cannot resolve installation",
+        path: game_path.to_owned(),
+        source,
+      })?;
     for existing in &expected.installations {
       let existing_path = match fs::canonicalize(existing.path()) {
         Ok(path) => path,
         Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
         Err(source) => {
-          return Err(io_error(
-            "cannot resolve saved installation",
-            existing.path(),
+          return Err(ConfigurationStoreError::Resolution {
+            action: "cannot resolve saved installation",
+            path: existing.path().to_owned(),
             source,
-          ));
+          });
         }
       };
       if existing_path == canonical {
@@ -274,7 +305,7 @@ impl ConfigurationStore {
   fn lock(&self, exclusive: bool) -> Result<File, ConfigurationStoreError> {
     let path = self.directory.join("config.lock");
     acquire_lock(&self.directory, exclusive)
-      .map_err(|source| io_error("cannot acquire configuration lock", &path, source))
+      .map_err(|source| ConfigurationStoreError::Lock { path, source })
   }
 
   fn read(&self) -> Result<(String, Configuration), ConfigurationStoreError> {
