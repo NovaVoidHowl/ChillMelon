@@ -40,34 +40,58 @@ Usage: chillmelon installation discover [--json]
   -V, --version  Show the version
 Use -- before a path starting with a dash.";
 
+enum Pipe {
+  Quiet,
+  Required,
+}
+
 fn output(
   mut writer: impl Write,
   status: ExitCode,
+  pipe: Pipe,
   render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> ExitCode {
   match render(&mut writer).and_then(|()| writer.flush()) {
     Ok(()) => status,
-    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => status,
+    Err(error) if matches!(pipe, Pipe::Quiet) && error.kind() == io::ErrorKind::BrokenPipe => {
+      status
+    }
     Err(_) => ExitCode::FAILURE,
   }
 }
 
 fn stdout(render: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> ExitCode {
-  output(io::stdout().lock(), ExitCode::SUCCESS, render)
+  output(io::stdout().lock(), ExitCode::SUCCESS, Pipe::Quiet, render)
 }
 
 fn success(json_mode: bool, message: &str, data: Value) -> ExitCode {
-  stdout(|out| {
-    if json_mode {
-      writeln!(
-        out,
-        "{}",
-        json!({"schema_version": 1, "ok": true, "data": data})
-      )
-    } else {
-      writeln!(out, "{message}")
-    }
-  })
+  stdout(|out| render_success(out, json_mode, message, data))
+}
+
+fn acknowledge(json_mode: bool, message: &str, data: Value) -> ExitCode {
+  output(
+    io::stdout().lock(),
+    ExitCode::SUCCESS,
+    Pipe::Required,
+    |out| render_success(out, json_mode, message, data),
+  )
+}
+
+fn render_success(
+  out: &mut dyn Write,
+  json_mode: bool,
+  message: &str,
+  data: Value,
+) -> io::Result<()> {
+  if json_mode {
+    writeln!(
+      out,
+      "{}",
+      json!({"schema_version": 1, "ok": true, "data": data})
+    )
+  } else {
+    writeln!(out, "{message}")
+  }
 }
 
 fn terminal_text(text: &str) -> String {
@@ -84,20 +108,28 @@ fn terminal_text(text: &str) -> String {
 
 fn failure(json_mode: bool, status: u8, code: &str, message: &str) -> ExitCode {
   if json_mode {
-    output(io::stdout().lock(), ExitCode::from(status), |out| {
-      writeln!(
-        out,
-        "{}",
-        json!({
-          "schema_version": 1, "ok": false,
-          "error": {"code": code, "message": message}
-        })
-      )
-    })
+    output(
+      io::stdout().lock(),
+      ExitCode::from(status),
+      Pipe::Quiet,
+      |out| {
+        writeln!(
+          out,
+          "{}",
+          json!({
+            "schema_version": 1, "ok": false,
+            "error": {"code": code, "message": message}
+          })
+        )
+      },
+    )
   } else {
-    output(io::stderr().lock(), ExitCode::from(status), |out| {
-      writeln!(out, "{}", terminal_text(message))
-    })
+    output(
+      io::stderr().lock(),
+      ExitCode::from(status),
+      Pipe::Quiet,
+      |out| writeln!(out, "{}", terminal_text(message)),
+    )
   }
 }
 

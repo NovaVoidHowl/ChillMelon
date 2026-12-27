@@ -1,4 +1,4 @@
-use super::{failure, success};
+use super::{acknowledge, failure};
 use chillmelon_core::{
   ConfigurationError, ConfigurationStore, ConfigurationStoreError as StoreError, GameDirectoryError,
 };
@@ -7,7 +7,7 @@ use std::{path::Path, process::ExitCode};
 
 pub fn setup(json_mode: bool) -> ExitCode {
   match ConfigurationStore::for_current_user().and_then(|store| store.setup()) {
-    Ok(()) => success(
+    Ok(()) => acknowledge(
       json_mode,
       "Created empty configuration.",
       json!({"created": true}),
@@ -19,7 +19,7 @@ pub fn setup(json_mode: bool) -> ExitCode {
 pub fn add(json_mode: bool, name: &str, path: &Path) -> ExitCode {
   match ConfigurationStore::for_current_user().and_then(|store| store.add_installation(name, path))
   {
-    Ok(id) => success(
+    Ok(id) => acknowledge(
       json_mode,
       &format!("Registered installation {id}."),
       json!({"id": id.to_string()}),

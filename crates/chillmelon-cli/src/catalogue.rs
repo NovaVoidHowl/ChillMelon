@@ -22,13 +22,13 @@ pub fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
       .map(|snapshot| data(snapshot, "stale", None, None, None, false))
       .map_err(|err| err.to_string())
   };
-  display(result, json_mode)
+  display(std::io::stdout().lock(), result, json_mode, refresh)
 }
 
 pub fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> ExitCode {
   let mut snapshot = match read_catalogue_cache(&directory.join("catalogue.json")) {
     Ok(snapshot) => snapshot,
-    Err(err) => return display(Err(err.to_string()), json_mode),
+    Err(err) => return unavailable(json_mode, &err.to_string()),
   };
   let query = text.to_lowercase();
   let id = text.parse::<i64>().ok();
@@ -82,17 +82,37 @@ pub fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> E
   super::stdout(|out| print_catalogue(out, &value, true))
 }
 
-fn display(result: Result<Value, String>, json_mode: bool) -> ExitCode {
-  match result {
-    Err(message) => failure(
-      json_mode,
-      1,
-      "catalogue_unavailable",
-      &format!("Catalogue unavailable: {message}"),
-    ),
-    Ok(value) if json_mode => success(true, "", value),
-    Ok(value) => super::stdout(|out| print_catalogue(out, &value, false)),
-  }
+fn unavailable(json_mode: bool, message: &str) -> ExitCode {
+  failure(
+    json_mode,
+    1,
+    "catalogue_unavailable",
+    &format!("Catalogue unavailable: {message}"),
+  )
+}
+
+fn display(
+  writer: impl std::io::Write,
+  result: Result<Value, String>,
+  json_mode: bool,
+  refresh: bool,
+) -> ExitCode {
+  let value = match result {
+    Ok(value) => value,
+    Err(message) => return unavailable(json_mode, &message),
+  };
+  let pipe = if refresh {
+    super::Pipe::Required
+  } else {
+    super::Pipe::Quiet
+  };
+  super::output(writer, ExitCode::SUCCESS, pipe, |out| {
+    if json_mode {
+      super::render_success(out, true, "", value)
+    } else {
+      print_catalogue(out, &value, false)
+    }
+  })
 }
 
 fn refresh_data(result: CatalogueRefreshOutcome) -> Result<Value, String> {

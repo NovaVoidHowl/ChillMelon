@@ -116,7 +116,7 @@ A completed scan exits with 0 even with no matches or with issues. Check `issues
 On Linux the locator may silently skip inaccessible Steam roots. An empty list does not prove Steam is absent.
 Paths use replacement characters for invalid Unicode. Issue text is for display and may change.
 
-By default, success goes to stdout and errors to stderr. With `--json`, stdout contains one object even on failure:
+By default, success goes to stdout and errors to stderr. With `--json`, the CLI writes one object for success or failure:
 
 ```json
 {"schema_version": 1, "ok": true, "data": {"valid": true}}
@@ -125,6 +125,19 @@ By default, success goes to stdout and errors to stderr. With `--json`, stdout c
 ```json
 {"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Invalid arguments. See --help."}}
 ```
+
+For `config setup`, `installation add` and `catalogue refresh`, a successful operation exits with 1 if writing or
+flushing its result fails, including a broken pipe. Saved changes remain in place. Read-only commands still exit
+quietly on a broken pipe. A successful flush cannot prove the reader received the result. Check the exit status
+and parse the entire output as one JSON object. Check `schema_version`, `ok` and the expected fields before use.
+
+If the result is missing or incomplete, inspect saved state before retrying:
+
+- After setup, run `chillmelon installation list --json` to check the configuration loads.
+- After registration, match both the name and canonical path in `data.installations` from that command.
+  Recover the UUID from the matching entry’s `id`. Do not guess if the match is unclear.
+- After refresh, run `chillmelon catalogue list <cache-directory> --json` offline. Check the entries and
+  `last_successful_refresh_unix_seconds`. Cached results are always marked stale.
 
 Help and version use a string in `data.help` or `data.version`. Success exits with 0.
 

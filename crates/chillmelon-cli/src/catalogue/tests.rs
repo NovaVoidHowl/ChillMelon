@@ -28,3 +28,37 @@ fn flags_and_catalogue_fail_independently() {
   assert_eq!(stale["mods"][0]["flag"], 0);
   assert!(stale["refresh_error"].as_str().unwrap().contains("offline"));
 }
+
+#[test]
+fn refresh_output_failure_preserves_the_cache() {
+  struct FlushFails;
+  impl std::io::Write for FlushFails {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+      Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+      Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+  }
+
+  for json in [false, true] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalogue.json");
+    let result = refresh_catalogue_with_fetcher_at(&path, UNIX_EPOCH, |_| {
+      Ok(include_str!("../../../chillmelon-core/tests/fixtures/catalogue-valid.json").into())
+    });
+    let value = refresh_data(result).unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    assert_eq!(
+      display(writer, Ok(value.clone()), json, true),
+      ExitCode::FAILURE
+    );
+    assert_eq!(
+      display(FlushFails, Ok(value), json, true),
+      ExitCode::FAILURE
+    );
+    assert_eq!(read_catalogue_cache(&path).unwrap().mods[0].id, 42);
+  }
+}

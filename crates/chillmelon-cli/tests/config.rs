@@ -179,3 +179,48 @@ fn invalid_utf8_is_rejected_without_replacing_the_configuration() {
     assert_eq!(fs::read(&file).unwrap(), [0xff]);
   }
 }
+
+#[test]
+fn closed_pipe_leaves_setup_and_registration_recoverable() {
+  for json in [false, true] {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let game = tempdir().unwrap();
+    fs::write(game.path().join("ChilloutVR.exe"), []).unwrap();
+    fs::create_dir(game.path().join("ChilloutVR_Data")).unwrap();
+    let closed = |args: &[&str], status| {
+      let (reader, writer) = std::io::pipe().unwrap();
+      drop(reader);
+      let mut command = Command::new(env!("CARGO_BIN_EXE_chillmelon"));
+      command
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .args(args);
+      if json {
+        command.arg("--json");
+      }
+      let output = command.stdout(writer).output().unwrap();
+      assert_eq!(output.status.code(), Some(status), "{output:?}");
+      assert!(output.stderr.is_empty());
+    };
+    closed(&["config", "setup"], 1);
+    let list = ["installation", "list"];
+    assert_eq!(run(root, &list, 0)["installations"], json!([]));
+    let add = ["installation", "add", "Main", game.path().to_str().unwrap()];
+    closed(&add, 1);
+    closed(&list, 0);
+    if json {
+      closed(&add, 3);
+    }
+    let saved = ConfigurationStore::from_home(root).load().unwrap();
+    let entries = run(root, &list, 0);
+    assert_eq!(
+      entries["installations"],
+      json!([{
+        "name": "Main",
+        "path": game.path().canonicalize().unwrap(),
+        "id": saved.installations()[0].id().to_string()
+      }])
+    );
+  }
+}
