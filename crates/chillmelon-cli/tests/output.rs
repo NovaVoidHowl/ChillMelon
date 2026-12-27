@@ -30,17 +30,17 @@ fn closed_pipe_keeps_command_status() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_device_returns_failure() {
-  for args in [
-    &["--help"][..],
-    &["--version", "--json"],
-    &["invalid"],
-    &["invalid", "--json"],
+fn full_device_preserves_command_errors() {
+  for (args, status) in [
+    (&["--help"][..], 1),
+    (&["--version", "--json"], 1),
+    (&["invalid"], 2),
+    (&["invalid", "--json"], 2),
   ] {
     let full = std::fs::OpenOptions::new()
       .write(true)
       .open("/dev/full")
       .unwrap();
-    check(args, full, 1);
+    check(args, full, status);
   }
 }

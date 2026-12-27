@@ -53,6 +53,7 @@ fn output(
 ) -> ExitCode {
   match render(&mut writer).and_then(|()| writer.flush()) {
     Ok(()) => status,
+    Err(_) if status != ExitCode::SUCCESS => status,
     Err(error) if matches!(pipe, Pipe::Quiet) && error.kind() == io::ErrorKind::BrokenPipe => {
       status
     }
@@ -275,4 +276,21 @@ fn inspect(
     }
     Err(err) => failure(json_mode, 2, "invalid_directory", &err.to_string()),
   }
+}
+
+#[test]
+fn flush_failure_preserves_command_error() {
+  struct FlushFails;
+  impl Write for FlushFails {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+      Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+      Err(io::ErrorKind::Other.into())
+    }
+  }
+
+  let status = ExitCode::from(5);
+  assert_eq!(output(FlushFails, status, Pipe::Quiet, |_| Ok(())), status);
 }
