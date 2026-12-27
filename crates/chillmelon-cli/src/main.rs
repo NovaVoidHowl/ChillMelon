@@ -3,6 +3,7 @@ mod config;
 mod discover;
 mod installation_list;
 mod mod_list;
+mod mod_state;
 
 use chillmelon_core::{GameDirectoryError, validate_game_directory};
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ Usage: chillmelon installation discover [--json]
        chillmelon installation validate <path> [--json]
        chillmelon installation list [--json]
        chillmelon mod list <game-path> [--json]
+       chillmelon mod state <game-path> <cache-directory> [--json]
        chillmelon catalogue refresh <cache-directory> [--json]
        chillmelon catalogue list <cache-directory> [--json]
   catalogue refresh  Fetch mods and flags over HTTPS and replace catalogue.json in a dedicated directory
@@ -24,6 +26,7 @@ Usage: chillmelon installation discover [--json]
   setup          Create empty configuration without replacing an existing file
   add            Save a validated directory and print its ID. Use -- before the name for dash-prefixed values.
   mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
+  mod state      Identify DLLs offline. Cached data is stale. Use -- before both paths.
   discover       Scan Steam libraries and show scan issues
   list           Show all saved IDs, names and paths without checking the paths
                  Loading existing configuration may create config.lock
@@ -104,6 +107,7 @@ fn main() -> ExitCode {
         || prefix == ["catalogue", "list"]
         || prefix == ["mod"]
         || prefix == ["mod", "list"]
+        || prefix == ["mod", "state"]
         || prefix == ["installation"]
         || prefix == ["installation", "list"]
         || prefix == ["installation", "validate"]
@@ -129,7 +133,8 @@ fn main() -> ExitCode {
   let [group, action, rest @ ..] = words.as_slice() else {
     return bad_input();
   };
-  if group == "installation" && action == "add" {
+  let state = group == "mod" && action == "state";
+  if state || (group == "installation" && action == "add") {
     let (name, path) = match rest {
       [name, path]
         if !rest
@@ -141,6 +146,12 @@ fn main() -> ExitCode {
       [separator, name, path] if separator == "--" => (name, path),
       _ => return bad_input(),
     };
+    if state {
+      if name.is_empty() || path.is_empty() {
+        return bad_input();
+      }
+      return inspect(name.as_ref(), Some(path.as_ref()), true, json_mode);
+    }
     let Some(name) = name.to_str() else {
       return bad_input();
     };
@@ -168,8 +179,17 @@ fn main() -> ExitCode {
   if catalogue {
     return catalogue::run(path.as_ref(), action == "refresh", json_mode);
   }
+  inspect(path.as_ref(), None, list_mods, json_mode)
+}
+
+fn inspect(
+  path: &std::path::Path,
+  cache: Option<&std::path::Path>,
+  list_mods: bool,
+  json_mode: bool,
+) -> ExitCode {
   match validate_game_directory(path) {
-    Ok(()) if list_mods => mod_list::list(path.as_ref(), json_mode),
+    Ok(()) if list_mods => mod_list::list(path, cache, json_mode),
     Ok(()) => success(
       json_mode,
       "Valid ChilloutVR directory.",
