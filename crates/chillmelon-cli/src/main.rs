@@ -1,3 +1,4 @@
+mod catalogue;
 mod config;
 mod discover;
 mod installation_list;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::env;
 use std::process::ExitCode;
 
-const HELP: &str = "Find, list or check ChilloutVR installations.
+const HELP: &str = "Check ChilloutVR installations and browse mods.
 Only setup and add write settings. No command edits game files.
 Usage: chillmelon installation discover [--json]
        chillmelon config setup [--json]
@@ -16,6 +17,10 @@ Usage: chillmelon installation discover [--json]
        chillmelon installation validate <path> [--json]
        chillmelon installation list [--json]
        chillmelon mod list <game-path> [--json]
+       chillmelon catalogue refresh <cache-directory> [--json]
+       chillmelon catalogue list <cache-directory> [--json]
+  catalogue refresh  Fetch mods and flags over HTTPS and replace catalogue.json in a dedicated directory
+  catalogue list     Browse cached mods offline without writes
   setup          Create empty configuration without replacing an existing file
   add            Save a validated directory and print its ID. Use -- before the name for dash-prefixed values.
   mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
@@ -94,6 +99,9 @@ fn main() -> ExitCode {
         || prefix == ["config"]
         || prefix == ["config", "setup"]
         || prefix == ["installation", "add"]
+        || prefix == ["catalogue"]
+        || prefix == ["catalogue", "refresh"]
+        || prefix == ["catalogue", "list"]
         || prefix == ["mod"]
         || prefix == ["mod", "list"]
         || prefix == ["installation"]
@@ -145,7 +153,8 @@ fn main() -> ExitCode {
     return discover::run(json_mode);
   }
   let list_mods = group == "mod" && action == "list";
-  if !list_mods && (group != "installation" || action != "validate") {
+  let catalogue = group == "catalogue" && (action == "refresh" || action == "list");
+  if !catalogue && !list_mods && (group != "installation" || action != "validate") {
     return bad_input();
   }
   let path = match rest {
@@ -155,6 +164,9 @@ fn main() -> ExitCode {
   };
   if path.is_empty() {
     return bad_input();
+  }
+  if catalogue {
+    return catalogue::run(path.as_ref(), action == "refresh", json_mode);
   }
   match validate_game_directory(path) {
     Ok(()) if list_mods => mod_list::list(path.as_ref(), json_mode),

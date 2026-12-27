@@ -490,6 +490,11 @@ fn refresh_flag_state(
   }
 }
 
+/// Read and validate a saved snapshot without refreshing it or creating files.
+pub fn read_catalogue_cache(path: &Path) -> Result<CatalogueSnapshot, CatalogueCacheError> {
+  load_catalogue_cache(path).map(|(_, snapshot)| snapshot)
+}
+
 fn load_catalogue_cache(path: &Path) -> Result<(u64, CatalogueSnapshot), CatalogueCacheError> {
   let bytes = fs::read(path).map_err(|source| CatalogueCacheError::Io {
     action: "cannot read catalogue cache",
