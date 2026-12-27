@@ -1,6 +1,6 @@
 use chillmelon_core::{
-  CatalogueRefreshOutcome, CatalogueRefreshState, CatalogueSnapshot, FlagListRefreshState,
-  read_catalogue_cache, refresh_catalogue,
+  ApprovalStatus, CatalogueRefreshOutcome, CatalogueRefreshState, CatalogueSnapshot,
+  FlagListRefreshState, read_catalogue_cache, refresh_catalogue,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,9 +19,74 @@ pub fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
     refresh_data(refresh_catalogue(path))
   } else {
     read_catalogue_cache(&path)
-      .map(|snapshot| data(snapshot, "stale", None, None, None))
+      .map(|snapshot| data(snapshot, "stale", None, None, None, false))
       .map_err(|err| err.to_string())
   };
+  display(result, json_mode)
+}
+
+pub fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> ExitCode {
+  let mut snapshot = match read_catalogue_cache(&directory.join("catalogue.json")) {
+    Ok(snapshot) => snapshot,
+    Err(err) => return display(Err(err.to_string()), json_mode),
+  };
+  let query = text.to_lowercase();
+  let id = text.parse::<i64>().ok();
+  let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+  let id_only = details && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+  snapshot.mods.retain(|item| {
+    if id == Some(item.id) {
+      return true;
+    }
+    if id_only {
+      return false;
+    }
+    item
+      .name
+      .iter()
+      .chain(&item.aliases)
+      .chain(item.versions.iter().map(|v| &v.name))
+      .any(|name| {
+        if details {
+          name.to_lowercase() == query
+        } else {
+          name.to_lowercase().contains(&query)
+        }
+      })
+  });
+  if details {
+    match snapshot.mods.len() {
+      0 => {
+        return failure(
+          json_mode,
+          2,
+          "catalogue_not_found",
+          "No cached entry matches the selector.",
+        );
+      }
+      1 => (),
+      _ => {
+        return failure(
+          json_mode,
+          2,
+          "catalogue_ambiguous",
+          "Several cached entries match the selector.",
+        );
+      }
+    }
+  }
+  let value = data(snapshot, "stale", None, None, None, details);
+  if json_mode {
+    return success(true, "", value);
+  }
+  print_catalogue(&value, true);
+  if value["mods"].as_array().is_some_and(Vec::is_empty) {
+    println!("No matches.");
+  }
+  ExitCode::SUCCESS
+}
+
+fn display(result: Result<Value, String>, json_mode: bool) -> ExitCode {
   match result {
     Err(message) => failure(
       json_mode,
@@ -31,7 +96,7 @@ pub fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
     ),
     Ok(value) if json_mode => success(true, "", value),
     Ok(value) => {
-      print_catalogue(&value);
+      print_catalogue(&value, false);
       ExitCode::SUCCESS
     }
   }
@@ -62,7 +127,7 @@ fn refresh_data(result: CatalogueRefreshOutcome) -> Result<Value, String> {
       return Err(message);
     }
   };
-  Ok(data(snapshot, state, error, flags, flag_error))
+  Ok(data(snapshot, state, error, flags, flag_error, false))
 }
 
 fn data(
@@ -71,6 +136,7 @@ fn data(
   error: Option<String>,
   flags: Option<BTreeMap<i64, i32>>,
   flag_error: Option<String>,
+  details: bool,
 ) -> Value {
   let mods: Vec<_> = snapshot
     .mods
@@ -80,9 +146,21 @@ fn data(
         .versions
         .iter()
         .map(|v| {
-          json!({
+          let mut version = json!({
             "id": v.id, "name": v.name, "version": v.mod_version, "author": v.author
-          })
+          });
+          if details {
+            version["description"] = json!(v.description);
+            version["approval_status"] = match v.approval_status {
+              ApprovalStatus::Good => "good",
+              ApprovalStatus::Broken => "broken",
+              ApprovalStatus::Retired => "retired",
+              ApprovalStatus::Missing => "missing",
+              ApprovalStatus::Unknown(_) => "unknown",
+            }
+            .into();
+          }
+          version
         })
         .collect();
       json!({
@@ -99,7 +177,7 @@ fn data(
   })
 }
 
-fn print_catalogue(data: &Value) {
+fn print_catalogue(data: &Value, show_aliases: bool) {
   let known = data["flags"] == "fresh";
   println!(
     "Catalogue: {} (last refresh: {} Unix seconds). Flags: {}.",
@@ -124,6 +202,14 @@ fn print_catalogue(data: &Value) {
       terminal_text(item["name"].as_str().unwrap_or("(unnamed)")),
       terminal_text(item["category"].as_str().unwrap_or_default())
     );
+    if show_aliases {
+      for alias in item["aliases"].as_array().into_iter().flatten() {
+        println!(
+          "  Alias: {}",
+          terminal_text(alias.as_str().unwrap_or_default())
+        );
+      }
+    }
     for v in item["versions"].as_array().into_iter().flatten() {
       println!(
         "  {} {} by {}",
@@ -131,6 +217,12 @@ fn print_catalogue(data: &Value) {
         terminal_text(v["version"].as_str().unwrap_or_default()),
         terminal_text(v["author"].as_str().unwrap_or_default())
       );
+      if let Some(status) = v["approval_status"].as_str() {
+        println!(
+          "    Approval: {status}. {}",
+          terminal_text(v["description"].as_str().unwrap_or_default())
+        );
+      }
     }
   }
 }

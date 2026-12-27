@@ -140,6 +140,8 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 | `steam_discovery_failed` | 1 | Could not locate Steam due to an error |
 | `inspection_failed` | 1 | Other file system error |
 | `catalogue_unavailable` | 1 | No usable catalogue snapshot |
+| `catalogue_not_found` | 2 | No entry matches the details selector |
+| `catalogue_ambiguous` | 2 | Several entries match the details selector |
 
 In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.
 Use codes for automation. Messages can change. Breaking changes require a new schema version.
@@ -185,16 +187,28 @@ Schema 1 keeps the files, issues and conflicts above. Instead of a single identi
 ```sh
 chillmelon catalogue refresh <cache-directory> [--json]
 chillmelon catalogue list <cache-directory> [--json]
+chillmelon catalogue search <cache-directory> <query> [--json]
+chillmelon catalogue details <cache-directory> <selector> [--json]
 ```
 
 Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
 `catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
 GitHub flag list over HTTPS. These side files can change even on failure. A validated response atomically replaces
 `catalogue.json` via a temporary file. Use an empty directory initially to avoid replacing unrelated files.
-Refresh displays the result. List only reads the saved catalogue, without network access or writes.
-Neither command checks installed mods, creates plans or installs anything.
+Refresh displays the result. List, search and details only read the named cache, without network access or writes.
+No catalogue command checks installed mods, creates plans or installs anything.
 
-Both return schema 1 `data` with `state` (`fresh` after successful refresh, `stale` for any cached result),
+Search matches a substring of the entry name, any alias or any version name, or an exact decimal mod ID.
+It returns each matching entry once in cache order. No matches means success with an empty `mods` array.
+Details selects by exact decimal ID or exact name, alias or version name. A numeric selector checks IDs only.
+Exactly one entry must match, even when IDs repeat. Use the ID from search to resolve shared names.
+Both commands trim the input and reject blank text. Text comparisons use Unicode lowercase.
+Quote text containing spaces. Put `--` before the directory for dash-prefixed arguments and `--json` before `--`.
+
+Details returns one entry in `mods`. Each version also has `description` and `approval_status`
+(`good`, `broken`, `retired`, `missing` or `unknown`). No version is assumed to be the latest.
+
+All return schema 1 `data` with `state` (`fresh` after successful refresh, `stale` for any cached result),
 `last_successful_refresh_unix_seconds`, nullable `refresh_error` and `flag_error` messages, `flags` and `mods`.
 Each mod has `id`, nullable `name`, `category`, `aliases`, `flag` and `versions` in source order. Versions give
 `id`, `name`, `version` and `author`. When `flags` is `fresh`, a null flag means absent and zero is a raw marker.

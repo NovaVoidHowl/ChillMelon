@@ -21,8 +21,12 @@ Usage: chillmelon installation discover [--json]
        chillmelon mod state <game-path> <cache-directory> [--json]
        chillmelon catalogue refresh <cache-directory> [--json]
        chillmelon catalogue list <cache-directory> [--json]
+       chillmelon catalogue search <cache-directory> <query> [--json]
+       chillmelon catalogue details <cache-directory> <selector> [--json]
   catalogue refresh  Fetch mods and flags over HTTPS and replace catalogue.json in a dedicated directory
   catalogue list     Browse cached mods offline without writes
+  catalogue search   Find cached names and aliases by substring or exact ID offline
+  catalogue details  Show one cached entry by exact ID, name or alias offline
   setup          Create empty configuration without replacing an existing file
   add            Save a validated directory and print its ID. Use -- before the name for dash-prefixed values.
   mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
@@ -105,6 +109,8 @@ fn main() -> ExitCode {
         || prefix == ["catalogue"]
         || prefix == ["catalogue", "refresh"]
         || prefix == ["catalogue", "list"]
+        || prefix == ["catalogue", "search"]
+        || prefix == ["catalogue", "details"]
         || prefix == ["mod"]
         || prefix == ["mod", "list"]
         || prefix == ["mod", "state"]
@@ -134,8 +140,9 @@ fn main() -> ExitCode {
     return bad_input();
   };
   let state = group == "mod" && action == "state";
-  if state || (group == "installation" && action == "add") {
-    let (name, path) = match rest {
+  let lookup = group == "catalogue" && (action == "search" || action == "details");
+  if state || lookup || (group == "installation" && action == "add") {
+    let (first, second) = match rest {
       [name, path]
         if !rest
           .iter()
@@ -146,6 +153,16 @@ fn main() -> ExitCode {
       [separator, name, path] if separator == "--" => (name, path),
       _ => return bad_input(),
     };
+    if lookup {
+      let Some(text) = second.to_str().map(str::trim) else {
+        return bad_input();
+      };
+      if first.is_empty() || text.is_empty() {
+        return bad_input();
+      }
+      return catalogue::lookup(first.as_ref(), text, action == "details", json_mode);
+    }
+    let (name, path) = (first, second);
     if state {
       if name.is_empty() || path.is_empty() {
         return bad_input();
