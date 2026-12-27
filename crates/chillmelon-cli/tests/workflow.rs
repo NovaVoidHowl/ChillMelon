@@ -39,9 +39,10 @@ fn saved_selection_never_replaces_an_explicit_target() {
   for (root, name) in [(&game, "target.dll"), (&selected, "other.dll")] {
     fs::create_dir_all(root.join("ChilloutVR_Data")).unwrap();
     fs::create_dir(root.join("Mods")).unwrap();
-    fs::write(root.join("ChilloutVR.exe"), b"fixture").unwrap();
     fs::write(root.join("Mods").join(name), b"fixture").unwrap();
   }
+  // Only the explicit target should pass validation.
+  fs::write(game.join("ChilloutVR.exe"), b"fixture").unwrap();
   let before = snapshot(&game);
   let other = snapshot(&selected);
   let config = home.join(".chillmelon/config.yaml");
