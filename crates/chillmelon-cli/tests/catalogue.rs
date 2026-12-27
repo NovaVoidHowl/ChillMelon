@@ -2,7 +2,7 @@ use std::process::Command;
 
 fn lookup(dir: &std::path::Path, action: &str, text: &str, exit: i32) -> serde_json::Value {
   let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
-    .args(["catalogue", action, "--json"])
+    .args(["catalogue", action, "--json", "--"])
     .arg(dir)
     .arg(text)
     .output()
@@ -13,6 +13,50 @@ fn lookup(dir: &std::path::Path, action: &str, text: &str, exit: i32) -> serde_j
   assert_eq!(body["schema_version"], 1);
   assert_eq!(body["ok"], exit == 0);
   body
+}
+
+#[test]
+fn decimal_details_only_match_ids_even_outside_i64() {
+  let temp = tempfile::tempdir().unwrap();
+  let dir = temp.path();
+  let mut mods: serde_json::Value = serde_json::from_str(include_str!(
+    "../../chillmelon-core/tests/fixtures/catalogue-valid.json"
+  ))
+  .unwrap();
+  mods[0]["_id"] = i64::MAX.into();
+  mods[0]["name"] = "9223372036854775808".into();
+  mods[0]["aliases"] = serde_json::json!(["+9223372036854775808"]);
+  mods[0]["versions"][0]["name"] = "-9223372036854775809".into();
+  let mut other = mods[0].clone();
+  other["_id"] = i64::MIN.into();
+  other["name"] = "Other".into();
+  mods.as_array_mut().unwrap().push(other);
+  chillmelon_core::refresh_catalogue_with_fetcher_at(
+    dir.join("catalogue.json"),
+    std::time::UNIX_EPOCH,
+    |_| Ok(mods.to_string()),
+  );
+
+  for text in [
+    "9223372036854775808",
+    "+9223372036854775808",
+    "-9223372036854775809",
+  ] {
+    assert_eq!(
+      lookup(dir, "search", text, 0)["data"]["mods"][0]["id"],
+      i64::MAX
+    );
+    assert_eq!(
+      lookup(dir, "details", text, 2)["error"]["code"],
+      "catalogue_not_found"
+    );
+  }
+  for (text, id) in [
+    ("+9223372036854775807", i64::MAX),
+    ("-9223372036854775808", i64::MIN),
+  ] {
+    assert_eq!(lookup(dir, "details", text, 0)["data"]["mods"][0]["id"], id);
+  }
 }
 
 #[test]

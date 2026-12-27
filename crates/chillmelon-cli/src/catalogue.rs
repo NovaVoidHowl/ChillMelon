@@ -32,11 +32,13 @@ pub fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> E
   };
   let query = text.to_lowercase();
   let id = text.parse::<i64>().ok();
+  let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+  let id_only = details && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
   snapshot.mods.retain(|item| {
     if id == Some(item.id) {
       return true;
     }
-    if details && id.is_some() {
+    if id_only {
       return false;
     }
     item
