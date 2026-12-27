@@ -162,6 +162,24 @@ Human output shows files, metadata, inspection failures, scan issues and possibl
 Paths are display strings and may replace invalid Unicode. A completed scan exits 0 even with issues or failed
 inspections. Check both before treating an empty list as proof that no mods exist.
 
+### Inspect installed mod state
+
+Run `chillmelon mod state <game-path> <cache-directory> [--json]`. Both paths are required.
+Use `--` before both paths if either starts with a dash. This runs the same validated scan as
+`mod list` and reads only the specified cache. It never uses a saved selection, contacts a service,
+or writes game or cache files. A completed scan exits 0 even if the catalogue is unavailable.
+
+Schema 1 keeps the files, issues and conflicts above. Instead of a single identification field:
+
+- `catalogue` reports `state` as `stale` with `last_successful_refresh_unix_seconds`, or `unavailable`
+  with an `error` for a missing or invalid cache.
+- Each file has a local `location`, an `identification` of `unique`, `unknown`, `ambiguous` or `unavailable`,
+  a nullable `catalogue_id` and an array of `candidate_ids`. Offline `relationship` is always `unknown`.
+  Cached versions never establish that an update is available.
+- `catalogue_only` lists entries without a unique match. An `ambiguous_candidate` may still be installed.
+  Files and entries have a separate catalogue `status` (good, broken, retired, missing or unknown).
+  Unrecognised codes are retained in `status_code`. A null status means no single status was established.
+
 ### Catalogue browsing
 
 ```sh
