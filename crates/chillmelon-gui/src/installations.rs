@@ -145,7 +145,11 @@ impl State {
       Message::Status(status) => self.status = status,
       Message::Clear => {
         self.generation += 1;
-        self.status = Status::Empty;
+        self.status = if self.results.choices.is_empty() {
+          Status::Empty
+        } else {
+          Status::Ready
+        };
         self.selected_installation_id = None;
         self.selected_path = None;
       }
@@ -347,6 +351,8 @@ mod tests {
     assert_eq!(app.installations.selected_installation_id(), Some(id));
     let _ = app.update(crate::Message::Installations(Message::Clear));
     let mut state = app.installations;
+    assert_eq!(state.results.choices.len(), 2);
+    assert_eq!(state.status, Status::Ready);
     assert_eq!(state.selected_installation_id(), None);
     assert_eq!(state.selected_installation_path(), None);
     let manual = Choice::unsaved(other.clone());
@@ -379,6 +385,8 @@ mod tests {
     let stale_check = state.generation;
     let _ = state.update(Message::Clear);
     let _ = state.update(Message::Checked(stale_check, saved.clone().check()));
+    assert_eq!(state.status, Status::Empty);
+    assert_eq!(state.selected_installation_id(), None);
     assert_eq!(state.selected_installation_path(), None);
     let _ = state.update(Message::Check(saved.clone()));
     let _ = state.update(Message::Checked(state.generation, saved.clone().check()));
