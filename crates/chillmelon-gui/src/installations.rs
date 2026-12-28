@@ -14,7 +14,18 @@ pub struct Choice {
   path: PathBuf,
 }
 
+#[derive(Clone, Debug)]
+pub struct CheckedChoice(Choice);
+
 impl Choice {
+  fn saved(item: &Installation) -> Self {
+    Self {
+      id: Some(item.id().to_string()),
+      name: item.name().into(),
+      path: item.path().into(),
+    }
+  }
+
   fn unsaved(path: PathBuf) -> Self {
     Self {
       id: None,
@@ -23,10 +34,10 @@ impl Choice {
     }
   }
 
-  fn check(self) -> Result<Self, String> {
+  fn check(self) -> Result<CheckedChoice, String> {
     validate_game_directory(&self.path)
       .map_err(|e| format!("{} ({}): {e}", self.name, self.path.display()))?;
-    Ok(self)
+    Ok(CheckedChoice(self))
   }
 }
 
@@ -34,6 +45,19 @@ impl Choice {
 pub struct Results {
   choices: Vec<Choice>,
   issues: Vec<String>,
+  invalid_unsaved: bool,
+}
+
+impl Results {
+  fn recheck(mut self, unsaved: Option<PathBuf>) -> Self {
+    if let Some(path) = unsaved
+      && let Err(error) = Choice::unsaved(path).check()
+    {
+      self.invalid_unsaved = true;
+      self.issues.push(error);
+    }
+    self
+  }
 }
 
 fn scan(
@@ -54,13 +78,8 @@ fn scan(
   match settings {
     Ok(config) => {
       for item in config.installations() {
-        let choice = Choice {
-          id: Some(item.id().to_string()),
-          name: item.name().into(),
-          path: item.path().into(),
-        };
-        match choice.check() {
-          Ok(valid) => add(valid),
+        match Choice::saved(item).check() {
+          Ok(CheckedChoice(valid)) => add(valid),
           Err(error) => results.issues.push(error),
         }
       }
@@ -91,23 +110,24 @@ pub struct State {
   manual: String,
   results: Results,
   scanned: bool,
+  generation: u64,
 }
 
 #[derive(Clone, Debug)]
 pub enum Message {
   Status(Status),
-  Select(Option<String>),
+  Clear,
   Refresh,
-  Scanned(Results),
+  Scanned(u64, Results),
   Edit(String),
   Check(Choice),
-  Checked(Result<Choice, String>),
+  Checked(u64, Result<CheckedChoice, String>),
 }
 
 impl Message {
   /// Build a selection from the installation the user clicked.
   pub fn select(installation: &Installation) -> Self {
-    Self::Select(Some(installation.id().to_string()))
+    Self::Check(Choice::saved(installation))
   }
 }
 
@@ -123,36 +143,53 @@ impl State {
   pub fn update(&mut self, message: Message) -> Task<Message> {
     match message {
       Message::Status(status) => self.status = status,
-      Message::Select(id) => {
-        self.selected_installation_id = id;
+      Message::Clear => {
+        self.generation += 1;
+        self.status = Status::Empty;
+        self.selected_installation_id = None;
         self.selected_path = None;
       }
       Message::Edit(value) => self.manual = value,
       Message::Refresh => {
         self.status = Status::Loading;
+        self.generation += 1;
+        let generation = self.generation;
+        let unsaved = self
+          .selected_path
+          .clone()
+          .filter(|_| self.selected_installation_id.is_none());
         return Task::perform(
-          async {
+          async move {
             let settings =
               ConfigurationStore::for_current_user().and_then(|store| store.snapshot());
             scan(
               settings,
               discover_steam_installations().map_err(|e| e.to_string()),
             )
+            .recheck(unsaved)
           },
-          Message::Scanned,
+          move |results| Message::Scanned(generation, results),
         );
       }
-      Message::Scanned(results) => {
+      Message::Scanned(generation, _) | Message::Checked(generation, _)
+        if generation != self.generation =>
+      {
+        return Task::none();
+      }
+      Message::Scanned(_, results) => {
         self.scanned = true;
-        self.status = if !results.choices.is_empty() {
+        self.status = if !results.choices.is_empty() || self.selected_path.is_some() {
           Status::Ready
         } else if results.issues.is_empty() {
           Status::Empty
         } else {
           Status::Error("No usable installations found. Check the issues below.".into())
         };
-        if self.selected_installation_id.is_some()
-          && self.selected_path.is_some()
+        if results.invalid_unsaved {
+          self.selected_path = None;
+          self.status =
+            Status::Error("Unsaved selection unavailable. Choose a folder again.".into());
+        } else if self.selected_installation_id.is_some()
           && !results.choices.iter().any(|choice| {
             choice.id == self.selected_installation_id
               && Some(&choice.path) == self.selected_path.as_ref()
@@ -168,14 +205,18 @@ impl State {
         self.selected_installation_id = None;
         self.selected_path = None;
         self.status = Status::Loading;
-        return Task::perform(async move { choice.check() }, Message::Checked);
+        self.generation += 1;
+        let generation = self.generation;
+        return Task::perform(async move { choice.check() }, move |result| {
+          Message::Checked(generation, result)
+        });
       }
-      Message::Checked(Ok(choice)) => {
+      Message::Checked(_, Ok(CheckedChoice(choice))) => {
         self.selected_installation_id = choice.id;
         self.selected_path = Some(choice.path);
         self.status = Status::Ready;
       }
-      Message::Checked(Err(error)) => {
+      Message::Checked(_, Err(error)) => {
         self.selected_installation_id = None;
         self.selected_path = None;
         self.status = Status::Error(error);
@@ -199,7 +240,7 @@ impl State {
     if let Some(path) = &self.selected_path {
       content = content
         .push(text(format!("Selected: {}", path.display())))
-        .push(button("Clear selection").on_press_maybe(idle.then_some(Message::Select(None))));
+        .push(button("Clear selection").on_press_maybe(idle.then_some(Message::Clear)));
     }
     content = content
       .push(
@@ -284,33 +325,76 @@ mod tests {
     let mut state = State::default();
     assert_eq!(state.update(Message::Refresh).units(), 1);
     assert_eq!(state.status, Status::Loading);
-    let _ = state.update(Message::Scanned(result));
+    let _ = state.update(Message::Scanned(state.generation, result));
     assert_eq!(state.status, Status::Ready);
     let _ = state.view();
     assert_eq!(state.selected_installation_path(), None);
     assert_eq!(state.selected_installation_id(), None);
-    let saved = state.results.choices[0].clone();
+    let config = store.snapshot().unwrap();
+    let Message::Check(saved) = Message::select(&config.installations()[0]) else {
+      panic!("selection must request validation");
+    };
     assert_eq!(state.update(Message::Check(saved.clone())).units(), 1);
     assert_eq!(state.status, Status::Loading);
-    let _ = state.update(Message::Checked(saved.clone().check()));
+    let _ = state.update(Message::Checked(state.generation, saved.clone().check()));
     assert_eq!(state.selected_installation_id(), Some(id));
     assert_eq!(state.selected_installation_path(), Some(game.as_path()));
+    let mut app = crate::App {
+      installations: state,
+      ..Default::default()
+    };
+    let _ = app.update(crate::Message::Navigate(crate::Screen::InstalledMods));
+    assert_eq!(app.installations.selected_installation_id(), Some(id));
+    let _ = app.update(crate::Message::Installations(Message::Clear));
+    let mut state = app.installations;
+    assert_eq!(state.selected_installation_id(), None);
+    assert_eq!(state.selected_installation_path(), None);
     let manual = Choice::unsaved(other.clone());
     let _ = state.update(Message::Check(manual.clone()));
     assert_eq!(state.selected_installation_id(), None);
     assert_eq!(state.selected_installation_path(), None);
-    let _ = state.update(Message::Checked(manual.check()));
+    let _ = state.update(Message::Checked(state.generation, manual.check()));
     assert_eq!(state.selected_installation_id(), None);
     assert_eq!(state.selected_installation_path(), Some(other.as_path()));
-    let _ = state.update(Message::Checked(saved.clone().check()));
+    for valid in [true, false] {
+      if !valid {
+        fs::remove_file(other.join("ChilloutVR.exe")).unwrap();
+      }
+      let _ = state.update(Message::Refresh);
+      let results = Results::default().recheck(state.selected_path.clone());
+      let _ = state.update(Message::Scanned(state.generation, results));
+      assert_eq!(state.status == Status::Ready, valid);
+      assert_eq!(
+        state.selected_installation_path(),
+        valid.then_some(other.as_path())
+      );
+      assert_eq!(
+        state.results.issues.iter().any(|e| e.contains("Other")),
+        !valid
+      );
+    }
+    let _ = state.update(Message::Refresh);
+    let stale_scan = state.generation;
+    let _ = state.update(Message::Check(saved.clone()));
+    let stale_check = state.generation;
+    let _ = state.update(Message::Clear);
+    let _ = state.update(Message::Checked(stale_check, saved.clone().check()));
+    assert_eq!(state.selected_installation_path(), None);
+    let _ = state.update(Message::Check(saved.clone()));
+    let _ = state.update(Message::Checked(state.generation, saved.clone().check()));
+    let _ = state.update(Message::Scanned(stale_scan, Results::default()));
+    assert_eq!(state.selected_installation_id(), Some(id));
+    let _ = state.update(Message::Refresh);
     fs::remove_file(game.join("ChilloutVR.exe")).unwrap();
-    let _ = state.update(Message::Scanned(scan(
-      store.snapshot(),
-      Ok(SteamDiscovery::default()),
-    )));
+    let _ = state.update(Message::Scanned(
+      state.generation,
+      scan(store.snapshot(), Ok(SteamDiscovery::default())),
+    ));
     assert_eq!(state.selected_installation_id(), None);
     assert_eq!(state.selected_installation_path(), None);
-    let _ = state.update(Message::Checked(saved.check()));
+    let _ = state.update(Message::select(&config.installations()[0]));
+    assert_eq!(state.selected_installation_id(), None);
+    let _ = state.update(Message::Checked(state.generation, saved.check()));
     assert!(matches!(state.status, Status::Error(_)));
     assert_eq!(state.selected_installation_path(), None);
     assert_eq!(fs::read_to_string(file).unwrap(), yaml);
@@ -321,9 +405,12 @@ mod tests {
   #[test]
   fn empty_scan_and_bad_manual_path_are_distinct() {
     let mut state = State::default();
-    let _ = state.update(Message::Scanned(Results::default()));
+    let _ = state.update(Message::Scanned(state.generation, Results::default()));
     assert_eq!(state.status, Status::Empty);
-    let _ = state.update(Message::Checked(Choice::unsaved(PathBuf::new()).check()));
+    let _ = state.update(Message::Checked(
+      state.generation,
+      Choice::unsaved(PathBuf::new()).check(),
+    ));
     assert!(matches!(state.status, Status::Error(_)));
     assert_eq!(state.selected_installation_path(), None);
     let _ = state.view();
