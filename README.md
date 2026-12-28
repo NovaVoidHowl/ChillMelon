@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early development — ChillMelon is not ready to use.**\
 > The project is in its initial implementation stage.\
-> It has no runnable application, builds or releases yet.
+> The CLI runs from source and can save settings. There are no releases yet.
 
 ChillMelon is a planned native, cross-platform Rust application for managing ChilloutVR mods and MelonLoader. It aims
 to provide an alternative to CVRMelonAssistant on Linux and Windows, including Linux users who run ChilloutVR through
@@ -18,6 +18,7 @@ Proton.
 - [About the Project](#about-the-project)
 - [Planned Features](#planned-features)
 - [Project Status](#project-status)
+- [Command line](#command-line)
 - [Architecture and Distribution](#architecture-and-distribution)
 - [Contributing](#contributing)
 - [License](#license)
@@ -56,15 +57,208 @@ the catalogue and reports installed-mod state. There is not yet a user interface
 ## Project Status
 
 **Early development.**\
-The repository contains an initial Rust core library and architecture decisions, but no runnable application.
+The repository contains a Rust core library, a small CLI and architecture decisions.
 There are no builds, packages or releases to download.
 
 The foundation inspects game files without modifying them. It can write its own configuration, catalogue cache,
 lock files and empty SQLite database. Installation planning, mod and MelonLoader changes, backups and recovery are
-not implemented. A future CLI will use the shared core.
+not implemented.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
+
+## Command line
+
+Build with `cargo build --locked -p chillmelon-cli`. Run the resulting binary as
+`chillmelon installation validate <path>`, or run directly from the workspace:
+
+```sh
+cargo run --locked -p chillmelon-cli -- installation validate "/path/to/ChilloutVR" --json
+```
+
+Use `--help` or `--version` for details. The CLI calls the core directly without a service or prompts.
+Validation requires a path. Use `--` before a path starting with a dash, placing any options first.
+It follows symbolic links and checks only for a `ChilloutVR.exe` file and a `ChilloutVR_Data` directory.
+It cannot verify authenticity or completeness.
+
+Run `chillmelon installation list` to print each saved ID, name and path in configuration order.
+With `--json`, `data.installations` holds objects with string fields `id`, `name` and `path`.
+An empty list succeeds with “No saved installations.” or an empty array.
+Listing reads `.chillmelon/config.yaml` under your home directory. Loading an existing file may create
+`config.lock` beside it. A saved GUI selection must name a listed installation.
+Otherwise, listing fails with `invalid_configuration` (exit 2). Listing shows all entries
+without marking the selection or checking whether saved paths still work.
+
+Run `chillmelon config setup [--json]` once to create an empty configuration.
+Setup never replaces an existing file. JSON returns `data.created` set to `true`.
+Run `chillmelon installation add <name> <game-path> [--json]` to register a directory, for example:
+
+```sh
+chillmelon installation add "Main game" "/games/ChilloutVR"
+```
+
+Place `--` before the name if either value starts with a dash. Put options before `--`.
+Registration requires existing configuration. It validates the game, saves its resolved path and trimmed name,
+and prints the stable UUID (`data.id` as a JSON string). Duplicate names or paths fail.
+Neither command selects a game or edits game files. Both write under `~/.chillmelon`.
+The lock coordinates ChillMelon processes. It cannot stop another local user with write access
+from replacing settings or paths. ChillMelon does not yet verify those permissions.
+
+Run `chillmelon installation discover [--json]` to scan Steam libraries without a target.
+Human output lists each installation and scan issue, or says no installations were found.
+JSON returns two arrays of strings in `data`, for example:
+
+```json
+{"schema_version": 1, "ok": true, "data": {"installations": ["/games/CVR"], "issues": ["Steam library path is not absolute: games"]}}
+```
+
+A completed scan exits with 0 even with no matches or with issues. Check `issues` before assuming the list is complete.
+On Linux the locator may silently skip inaccessible Steam roots. An empty list does not prove Steam is absent.
+Paths use replacement characters for invalid Unicode. Issue text is for display and may change.
+
+By default, success goes to stdout and errors to stderr. With `--json`, the CLI writes one object for success or failure:
+
+```json
+{"schema_version": 1, "ok": true, "data": {"valid": true}}
+```
+
+```json
+{"schema_version": 1, "ok": false, "error": {"code": "invalid_arguments", "message": "Invalid arguments. See --help."}}
+```
+
+For `config setup`, `installation add` and `catalogue refresh`, a successful operation exits with 1 if writing or
+flushing its result fails, including a broken pipe. Saved changes remain in place. Read-only commands still exit
+quietly on a broken pipe. A successful flush cannot prove the reader received the result. Check the exit status
+and parse the entire output as one JSON object. Check `schema_version`, `ok` and the expected fields before use.
+
+If the result is missing or incomplete, inspect saved state before retrying:
+
+- After setup, run `chillmelon installation list --json` to check the configuration loads.
+- After registration, match both the name and canonical path in `data.installations` from that command.
+  Recover the UUID from the matching entry’s `id`. Do not guess if the match is unclear.
+- After refresh, run `chillmelon catalogue list --json` offline with the same cache choice. Check the entries and
+  `last_successful_refresh_unix_seconds`. Cached results are always marked stale.
+
+Help and version use a string in `data.help` or `data.version`. Success exits with 0.
+
+| Stable error code | Exit | Meaning |
+| --- | --- | --- |
+| `invalid_arguments` | 2 | Missing, extra or unknown arguments |
+| `invalid_directory` | 2 | Missing path or wrong file type |
+| `installation_not_found` | 2 | No saved installation matches the supplied name |
+| `configuration_missing` | 2 | No saved configuration. Explicit setup is needed |
+| `invalid_configuration` | 2 | Malformed or unsupported configuration |
+| `configuration_read_failed` | 1 | Home directory, lock or file access failed |
+| `configuration_conflict` | 3 | Setup target exists, duplicate name or path, or other store conflict |
+| `configuration_write_failed` | 1 | Setup or registration could not safely save settings |
+| `steam_discovery_failed` | 1 | Could not locate Steam due to an error |
+| `inspection_failed` | 1 | Other file system error |
+| `catalogue_unavailable` | 1 | No usable catalogue snapshot |
+| `catalogue_not_found` | 2 | No entry matches the details selector |
+| `catalogue_ambiguous` | 2 | Several entries match the details selector |
+
+In schema 1, ignore extra fields. Treat unknown versions, states or error codes as failures.
+Use codes for automation. Messages can change. Breaking changes require a new schema version.
+
+### List installed mods
+
+Use `chillmelon mod list --installation <name> [--json]` to look up a saved installation. For example:
+
+```sh
+cargo run -p chillmelon-cli -- mod list --installation Main --json
+```
+
+Names ignore surrounding whitespace and use full Unicode case folding. Quote names with spaces.
+For a leading dash, use `chillmelon mod list --json --installation -- -Main`. Put options before `--`.
+The CLI revalidates the saved path. It never uses the saved selection or guesses a path from a name.
+Missing or invalid settings use the same errors as `installation list`. Both forms return the same scan output.
+
+Run `chillmelon mod list <game-path> [--json]` with an explicit ChilloutVR directory. The CLI validates it first,
+using the same errors and exit statuses as above. It scans DLLs in `Mods`, `Plugins` and their `Broken` and `Retired`
+folders without executing them. Catalogue identification is unavailable. No catalogue is fetched or checked.
+Recognised metadata describes the DLL and does not establish its catalogue identity or authenticity.
+
+Human output shows files, metadata, inspection failures, scan issues and possible duplicates. In schema 1, `data` has:
+
+- `identification` set to `unavailable`.
+- `files` sorted by path, each with `path` and `inspection`. A `recognised` file has a `metadata` array of
+  `name`, `version` and `author` strings. A `malformed`, `unsupported` or `unreadable` file has an `error` string.
+- `issues` with `path` and `kind` (`missing`, `not_directory` or `unreadable`).
+- `conflicts` with a shared `name` and an array of `paths`. All copies remain listed.
+
+Paths are display strings and may replace invalid Unicode. A completed scan exits 0 even with issues or failed
+inspections. Check both before treating an empty list as proof that no mods exist.
+
+### Inspect installed mod state
+
+Run `chillmelon mod state <game-path> [<cache-directory>] [--json]` or `chillmelon mod state --installation Main`.
+The latter uses the same saved name rules as `mod list`. Both accept `--cache-directory <path>` and `--json`.
+Use `--` before dash-prefixed values. This runs the same validated scan as
+`mod list` and reads the shared or explicit cache. It never uses a saved selection, contacts a service,
+or writes game or cache files. A completed scan exits 0 even if the catalogue is unavailable.
+
+Schema 1 keeps the files, issues and conflicts above. Instead of a single identification field:
+
+- `catalogue` reports `state` as `stale` with `last_successful_refresh_unix_seconds`, or `unavailable`
+  with an `error` for a missing or invalid cache.
+- Each file has a local `location`, an `identification` of `unique`, `unknown`, `ambiguous` or `unavailable`,
+  a nullable `catalogue_id` and an array of `candidate_ids`. Offline `relationship` is always `unknown`.
+  Cached versions never establish that an update is available.
+- `catalogue_only` lists entries without a unique match. An `ambiguous_candidate` may still be installed.
+  Files and entries have a separate catalogue `status` (good, broken, retired, missing or unknown).
+  Unrecognised codes are retained in `status_code`. A null status means no single status was established.
+
+### Catalogue browsing
+
+```sh
+chillmelon catalogue refresh
+chillmelon catalogue list --json
+chillmelon catalogue search "Example Mod"
+chillmelon catalogue details 42
+chillmelon catalogue list --cache-directory /data/chillmelon-cache
+```
+
+All four accept `--json`. Catalogue commands and mod state share one cache across games and frontends.
+On Linux and Windows the default is `.chillmelon/cache/catalogue` under your home directory.
+Missing settings use this default without setup. To change it, close ChillMelon and add a top-level key
+to `.chillmelon/config.yaml` after explicit setup, for example:
+
+```yaml
+catalogue_cache_directory: '/data/chillmelon-cache'
+```
+
+Use an absolute path such as `'D:\ChillMelonCache'` on Windows. Remove the key to reset or use older versions.
+No cache moves automatically. For one command, use `--cache-directory <path>` or keep the old positional
+directory before the query or selector, after list or refresh, or after the game path. Combining both is an error.
+Explicit paths bypass malformed settings unless a saved name is needed. Otherwise settings errors stop the command.
+Only refresh writes cache files. Refresh rejects recognised game directories and their subdirectories.
+Refresh also rejects unresolved parent traversal. On Unix, new cache directories and their missing parents
+are private (0700 before umask). Existing permissions stay unchanged. Refresh does not create configuration.
+This check cannot guard against path replacement, incomplete games or hostile links.
+Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
+`catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
+GitHub flag list over HTTPS. These side files can change even on failure. A validated response atomically replaces
+`catalogue.json` via a temporary file. Use an empty directory initially to avoid replacing unrelated files.
+Refresh displays the result. List, search and details only read the named cache, without network access or writes.
+No catalogue command checks installed mods, creates plans or installs anything.
+
+Search matches a substring of the entry name, any alias or any version name, or an exact decimal mod ID.
+It returns each matching entry once in cache order. No matches means success with an empty `mods` array.
+Details selects by exact decimal ID or exact name, alias or version name. A numeric selector checks IDs only.
+Exactly one entry must match, even when IDs repeat. Use the ID from search to resolve shared names.
+Both commands trim the input and reject blank text. Text comparisons use Unicode lowercase.
+Quote text containing spaces. Put `--` before dash-prefixed values and `--json` before `--`.
+
+Details returns one entry in `mods`. Each version also has `description` and `approval_status`
+(`good`, `broken`, `retired`, `missing` or `unknown`). No version is assumed to be the latest.
+
+All return schema 1 `data` with `state` (`fresh` after successful refresh, `stale` for any cached result),
+`last_successful_refresh_unix_seconds`, nullable `refresh_error` and `flag_error` messages, `flags` and `mods`.
+Each mod has `id`, nullable `name`, `category`, `aliases`, `flag` and `versions` in source order. Versions give
+`id`, `name`, `version` and `author`. When `flags` is `fresh`, a null flag means absent and zero is a raw marker.
+Flags are never cached. Offline or failed flags mean `unknown` and null markers, independent of catalogue state.
+A usable result exits 0 even on fallback. Check `state` before relying on freshness. Missing or invalid data
+without a usable fallback gives `catalogue_unavailable` (exit 1). Invalid arguments exit 2.
 
 ## Architecture and Distribution
 

@@ -12,13 +12,28 @@ use uuid::Uuid;
 /// A validated configuration read from a version 1 YAML file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
+  catalogue_cache_directory: Option<PathBuf>,
   pub(crate) installations: Vec<Installation>,
   pub(crate) selected_installation: Option<Uuid>,
 }
 
 impl Configuration {
+  pub fn catalogue_cache_directory(&self) -> Option<&Path> {
+    self.catalogue_cache_directory.as_deref()
+  }
+
   pub fn installations(&self) -> &[Installation] {
     &self.installations
+  }
+
+  /// Match a saved name using the same rules as configuration validation.
+  pub fn installation_by_name(&self, name: &str) -> Option<&Installation> {
+    let mapper = CaseMapper::new();
+    let key = mapper.fold_string(name.trim());
+    self
+      .installations
+      .iter()
+      .find(|item| mapper.fold_string(item.name()) == key)
   }
 
   pub fn selected_installation(&self) -> Option<Uuid> {
@@ -128,6 +143,7 @@ struct Version {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfiguration {
+  catalogue_cache_directory: Option<PathBuf>,
   version: u64,
   installations: Vec<RawInstallation>,
   selected_installation: Option<String>,
@@ -246,7 +262,13 @@ fn validate(path: &Path, raw: RawConfiguration) -> Result<Configuration, Configu
       "selected installation {selected} does not exist"
     )));
   }
+  if let Some(directory) = &raw.catalogue_cache_directory
+    && !directory.is_absolute()
+  {
+    return Err(invalid("catalogue_cache_directory must be absolute".into()));
+  }
   Ok(Configuration {
+    catalogue_cache_directory: raw.catalogue_cache_directory,
     installations,
     selected_installation,
   })
