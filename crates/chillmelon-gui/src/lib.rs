@@ -119,13 +119,16 @@ mod tests {
   fn returning_to_a_selection_rejects_its_previous_scan() {
     use installed_mods::Message::{Finished, Scan};
     let mut app = App::default();
-    let select = |id: &str| Message::Installations(installations::Message::Select(Some(id.into())));
+    let select = |id: &str| Message::Installations(installations::Message::checked_for_test(id));
     let _ = app.update(select("A"));
+    assert_eq!(app.installations.selected_installation_id(), Some("A"));
     let _ = app.update(Message::InstalledMods(Scan));
     assert_eq!(app.installed_mods.status, Status::Loading);
     let _ = app.update(select("B"));
+    assert_eq!(app.installations.selected_installation_id(), Some("B"));
     assert_eq!(app.installed_mods.status, Status::Empty);
     let _ = app.update(select("A"));
+    assert_eq!(app.installations.selected_installation_id(), Some("A"));
     let _ = app.update(Message::InstalledMods(Scan));
     let _ = app.update(Message::InstalledMods(Finished(2, Ok("old".into()))));
     assert_eq!(app.installed_mods.status, Status::Loading);
@@ -135,7 +138,7 @@ mod tests {
       "draft".into(),
     )));
     assert_eq!(app.installed_mods.status, Status::Ready);
-    let _ = app.update(Message::Installations(installations::Message::Select(None)));
+    let _ = app.update(Message::Installations(installations::Message::Clear));
     assert_eq!(app.installed_mods.status, Status::Empty);
   }
 
