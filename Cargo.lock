@@ -322,6 +322,7 @@ dependencies = [
 name = "chillmelon-gui"
 version = "0.1.0"
 dependencies = [
+ "chillmelon-core",
  "iced",
 ]
 
