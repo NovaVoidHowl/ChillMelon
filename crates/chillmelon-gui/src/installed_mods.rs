@@ -168,13 +168,20 @@ fn scan(
     });
   let refresh_error = CatalogueRefreshError::Fetch(RemoteFetchError::request("offline mode"));
   let (source, label) = match cache {
-    Ok(snapshot) => (
-      CatalogueRefreshState::Stale {
-        snapshot,
-        refresh_error,
-      },
-      "Catalogue: stale (offline)".to_owned(),
-    ),
+    Ok(snapshot) => {
+      let seconds = snapshot
+        .last_successful_refresh
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+      (
+        CatalogueRefreshState::Stale {
+          snapshot,
+          refresh_error,
+        },
+        format!("Catalogue: stale (last refresh: {seconds} Unix seconds)."),
+      )
+    }
     Err(error) => (
       CatalogueRefreshState::Unavailable {
         refresh_error,
@@ -216,9 +223,10 @@ fn scan(
       &file.file.inspection,
       file.identification.as_ref(),
     ));
-    if let Some(status) = file.status {
-      lines.push(format!("Cached status: {status:?}"));
-    }
+    lines.push(match file.status {
+      Some(status) => format!("Cached status: {status:?}"),
+      None => "Cached status: unavailable".to_owned(),
+    });
   }
   Ok(lines.join("\n"))
 }
@@ -304,7 +312,8 @@ mod tests {
     let game = game.canonicalize().unwrap();
     let direct = scan(Ok(&store), None, Some(&game)).unwrap();
     assert!(direct.contains("Malformed") && direct.contains("Broken"));
-    assert!(direct.contains("unavailable") && direct.contains("Missing"));
+    assert!(direct.contains("Catalogue unavailable") && direct.contains("Missing"));
+    assert!(direct.contains("Cached status: unavailable"));
     let id = store.add_installation("game", &game).unwrap();
     store.select_installation(id).unwrap();
     assert!(scan(Ok(&store), None, None).is_err());
@@ -332,13 +341,39 @@ mod tests {
       "response":"[{\"_id\":7,\"category\":\"Test\",\"aliases\":[\"Compiled Fixture\"],\"versions\":[]}]"}"#).unwrap();
     let cached = scan(Ok(&store), None, Some(&game)).unwrap();
     for part in [
-      "stale",
+      "Catalogue: stale (last refresh: 1 Unix seconds).",
       "Conflict",
       "Retired",
       "2026.1-beta+local",
       "catalogue ID: 7",
     ] {
       assert!(cached.contains(part), "{cached}");
+    }
+    assert_eq!(cached.matches("Cached status: unavailable").count(), 3);
+
+    let conflicting =
+      include_str!("../../chillmelon-core/tests/fixtures/catalogue-optional-unknown.json")
+        .replace("Synthetic Example Mod", "Compiled Fixture");
+    let consistent = conflicting.replace(r#""approvalStatus": 3"#, r#""approvalStatus": 2"#);
+    for (response, expected) in [(conflicting, "unavailable"), (consistent, "Broken")] {
+      chillmelon_core::refresh_catalogue_with_fetcher_at(
+        cache.join("catalogue.json"),
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(42),
+        |url| match url {
+          chillmelon_core::MOD_CATALOGUE_URL => Ok(response.clone()),
+          _ => Ok(String::new()),
+        },
+      );
+      let report = scan(Ok(&store), None, Some(&game)).unwrap();
+      assert!(report.contains("last refresh: 42 Unix seconds"), "{report}");
+      let matched = report.matches("Cached catalogue ID: 42").count();
+      assert_eq!(matched, 2, "{report}");
+      for row in report
+        .split("\n\n")
+        .filter(|row| row.contains("Cached catalogue ID: 42"))
+      {
+        assert!(row.contains(&format!("Cached status: {expected}")), "{row}");
+      }
     }
     fs::remove_dir_all(home).unwrap();
   }
