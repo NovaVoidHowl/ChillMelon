@@ -21,6 +21,16 @@ impl Configuration {
     &self.installations
   }
 
+  /// Match a saved name using the same rules as configuration validation.
+  pub fn installation_by_name(&self, name: &str) -> Option<&Installation> {
+    let mapper = CaseMapper::new();
+    let key = mapper.fold_string(name.trim());
+    self
+      .installations
+      .iter()
+      .find(|item| mapper.fold_string(item.name()) == key)
+  }
+
   pub fn selected_installation(&self) -> Option<Uuid> {
     self.selected_installation
   }

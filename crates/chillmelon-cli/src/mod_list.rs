@@ -1,8 +1,26 @@
 use super::mod_state;
-use chillmelon_core::{InstalledModInspection, MissingLocationKind, discover_installed_mods};
+use chillmelon_core::{
+  ConfigurationStore, InstalledModInspection, MissingLocationKind, discover_installed_mods,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
+
+pub fn by_name(name: &str, json_mode: bool) -> ExitCode {
+  let config = match ConfigurationStore::for_current_user().and_then(|store| store.load()) {
+    Ok(config) => config,
+    Err(error) => return super::config::report(json_mode, error),
+  };
+  match config.installation_by_name(name) {
+    Some(entry) => super::inspect(entry.path(), None, true, json_mode),
+    None => super::failure(
+      json_mode,
+      2,
+      "installation_not_found",
+      &format!("No saved installation named {name}."),
+    ),
+  }
+}
 
 pub fn list(path: &Path, cache: Option<&Path>, json_mode: bool) -> ExitCode {
   let report = discover_installed_mods(path, &[]);

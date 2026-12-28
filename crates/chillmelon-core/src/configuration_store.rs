@@ -7,7 +7,6 @@ use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use icu_casemap::CaseMapper;
 use uuid::Uuid;
 use yaml_edit::{Mapping, YamlFile};
 
@@ -394,10 +393,10 @@ impl ConfigurationStore {
     if name.is_empty() {
       return Err(self.conflict("installation name must not be empty"));
     }
-    let mapper = CaseMapper::new();
-    if configuration.installations.iter().any(|item| {
-      Some(item.id()) != except && mapper.fold_string(item.name()) == mapper.fold_string(name)
-    }) {
+    if configuration
+      .installation_by_name(name)
+      .is_some_and(|item| Some(item.id()) != except)
+    {
       return Err(self.conflict(&format!("duplicate installation name: {name}")));
     }
     Ok(name)

@@ -13,32 +13,42 @@ use std::process::ExitCode;
 
 const HELP: &str = "Check ChilloutVR installations and browse mods.
 Only setup and add write settings. No command edits game files.
-Usage: chillmelon installation discover [--json]
-       chillmelon config setup [--json]
-       chillmelon installation add <name> <game-path> [--json]
-       chillmelon installation validate <path> [--json]
-       chillmelon installation list [--json]
-       chillmelon mod list <game-path> [--json]
-       chillmelon mod state <game-path> <cache-directory> [--json]
-       chillmelon catalogue refresh <cache-directory> [--json]
-       chillmelon catalogue list <cache-directory> [--json]
-       chillmelon catalogue search <cache-directory> <query> [--json]
-       chillmelon catalogue details <cache-directory> <selector> [--json]
-  catalogue refresh  Fetch mods and flags over HTTPS and replace catalogue.json in a dedicated directory
-  catalogue list     Browse cached mods offline without writes
-  catalogue search   Find cached names and aliases by substring or exact ID offline
-  catalogue details  Show one cached entry by exact ID, name or alias offline
-  setup          Create empty configuration without replacing an existing file
-  add            Save a validated directory and print its ID. Use -- before the name for dash-prefixed values.
-  mod list       List DLL metadata and scan issues offline. Catalogue identification unavailable.
-  mod state      Identify DLLs offline. Cached data is stale. Use -- before both paths.
-  discover       Scan Steam libraries and show scan issues
-  list           Show all saved IDs, names and paths without checking the paths
-                 Loading existing configuration may create config.lock
-  --json         Write one JSON result to stdout
-  -h, --help     Show this help
-  -V, --version  Show the version
-Use -- before a path starting with a dash.";
+
+Usage:
+  chillmelon config setup [--json]
+  chillmelon installation discover [--json]
+  chillmelon installation validate <path> [--json]
+  chillmelon installation add <name> <game-path> [--json]
+  chillmelon installation list [--json]
+  chillmelon mod list <game-path> [--json]
+  chillmelon mod list --installation <name> [--json]
+  chillmelon mod state <game-path> <cache-directory> [--json]
+  chillmelon catalogue refresh <cache-directory> [--json]
+  chillmelon catalogue list <cache-directory> [--json]
+  chillmelon catalogue search <cache-directory> <query> [--json]
+  chillmelon catalogue details <cache-directory> <selector> [--json]
+
+Commands:
+  config setup           Create empty settings without replacing existing settings
+  installation discover  Scan Steam libraries and show scan issues
+  installation validate  Check a ChilloutVR directory
+  installation add       Save a validated directory and print its ID
+  installation list      Show saved IDs, names and paths without checking paths
+  mod list               List DLL metadata and scan issues offline by path or saved name
+  mod state              Identify DLLs offline using stale cached data
+  catalogue refresh      Fetch mods and flags over HTTPS and replace catalogue.json
+  catalogue list         Browse cached mods offline
+  catalogue search       Find cached names and aliases by substring or exact ID
+  catalogue details      Show one cached entry by exact ID, name or alias
+
+Options:
+  --json                 Write one JSON result to stdout
+  -h, --help             Show this help
+  -V, --version          Show the version
+
+Use -- before positional values starting with a dash, e.g. mod list --installation -- -Main.
+Loading existing configuration may create config.lock.
+Mod listing does not identify catalogue entries.";
 
 enum Pipe {
   Quiet,
@@ -240,6 +250,17 @@ fn main() -> ExitCode {
     return discover::run(json_mode);
   }
   let list_mods = group == "mod" && action == "list";
+  if list_mods && rest.first().is_some_and(|arg| arg == "--installation") {
+    let name = match &rest[1..] {
+      [name] if !name.as_encoded_bytes().starts_with(b"-") => name,
+      [separator, name] if separator == "--" => name,
+      _ => return bad_input(),
+    };
+    let Some(name) = name.to_str().filter(|name| !name.trim().is_empty()) else {
+      return bad_input();
+    };
+    return mod_list::by_name(name, json_mode);
+  }
   let catalogue = group == "catalogue" && (action == "refresh" || action == "list");
   if !catalogue && !list_mods && (group != "installation" || action != "validate") {
     return bad_input();

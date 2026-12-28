@@ -145,6 +145,7 @@ Help and version use a string in `data.help` or `data.version`. Success exits wi
 | --- | --- | --- |
 | `invalid_arguments` | 2 | Missing, extra or unknown arguments |
 | `invalid_directory` | 2 | Missing path or wrong file type |
+| `installation_not_found` | 2 | No saved installation matches the supplied name |
 | `configuration_missing` | 2 | No saved configuration. Explicit setup is needed |
 | `invalid_configuration` | 2 | Malformed or unsupported configuration |
 | `configuration_read_failed` | 1 | Home directory, lock or file access failed |
@@ -160,6 +161,17 @@ In schema 1, ignore extra fields. Treat unknown versions, states or error codes 
 Use codes for automation. Messages can change. Breaking changes require a new schema version.
 
 ### List installed mods
+
+Use `chillmelon mod list --installation <name> [--json]` to look up a saved installation. For example:
+
+```sh
+cargo run -p chillmelon-cli -- mod list --installation Main --json
+```
+
+Names ignore surrounding whitespace and use full Unicode case folding. Quote names with spaces.
+For a leading dash, use `chillmelon mod list --json --installation -- -Main`. Put options before `--`.
+The CLI revalidates the saved path. It never uses the saved selection or guesses a path from a name.
+Missing or invalid settings use the same errors as `installation list`. Both forms return the same scan output.
 
 Run `chillmelon mod list <game-path> [--json]` with an explicit ChilloutVR directory. The CLI validates it first,
 using the same errors and exit statuses as above. It scans DLLs in `Mods`, `Plugins` and their `Broken` and `Retired`

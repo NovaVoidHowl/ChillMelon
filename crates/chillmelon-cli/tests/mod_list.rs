@@ -124,3 +124,105 @@ fn reports_metadata_and_duplicates_without_catalogue_claims() {
   assert!(human.contains("Conflict"));
   assert!(!human.contains("unmatched"));
 }
+
+#[test]
+fn help_aligns_full_commands_and_options() {
+  let result = result(&["--help", "--json"], 0);
+  let help = result["data"]["help"].as_str().unwrap();
+  assert!(help.contains("mod list --installation <name>"));
+  let rows = help.split_once("Commands:\n").unwrap().1;
+  let mut lines = rows.lines().filter(|line| line.starts_with("  "));
+  for command in [
+    "config setup",
+    "installation discover",
+    "installation validate",
+    "installation add",
+    "installation list",
+    "mod list",
+    "mod state",
+    "catalogue refresh",
+    "catalogue list",
+    "catalogue search",
+    "catalogue details",
+    "--json",
+    "-h, --help",
+    "-V, --version",
+  ] {
+    let line = lines.next().unwrap();
+    assert!(line.starts_with(&format!("  {command:<23}")));
+    assert!(!line[25..].starts_with(' '));
+  }
+  assert!(lines.next().is_none());
+}
+
+#[test]
+fn explicit_names_use_the_same_scan_as_paths() {
+  let dir = tempdir().unwrap();
+  let home = dir.path();
+  let query = |args: &[&str], status| {
+    let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
+      .env("HOME", home)
+      .env("USERPROFILE", home)
+      .env_remove("SNAP_USER_DATA")
+      .current_dir(home)
+      .args(["mod", "list", "--json"])
+      .args(args)
+      .output()
+      .unwrap();
+    assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
+    assert!(output.stderr.is_empty());
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["ok"], status == 0);
+    value
+  };
+  let named = ["--installation", "Main"];
+  assert_eq!(query(&named, 2)["error"]["code"], "configuration_missing");
+  let config = home.join(".chillmelon/config.yaml");
+  fs::create_dir_all(config.parent().unwrap()).unwrap();
+  fs::write(&config, "version: 999").unwrap();
+  assert_eq!(query(&named, 2)["error"]["code"], "invalid_configuration");
+  let first = home.join("--installation");
+  let second = home.join("second");
+  for game in [&first, &second] {
+    fs::create_dir_all(game.join("ChilloutVR_Data")).unwrap();
+    fs::write(game.join("ChilloutVR.exe"), b"fixture").unwrap();
+  }
+  let source = serde_json::json!({
+    "version": 1,
+    "installations": [
+      {"id":"550e8400-e29b-41d4-a716-446655440000","name":"Straße One","path":first},
+      {"id":"550e8400-e29b-41d4-a716-446655440001","name":"--json","path":second}
+    ],
+    "selected_installation":"550e8400-e29b-41d4-a716-446655440001"
+  })
+  .to_string();
+  fs::write(&config, &source).unwrap();
+  assert_eq!(query(&named, 2)["error"]["code"], "installation_not_found");
+  assert_eq!(
+    query(&["--installation", " STRASSE ONE "], 0),
+    query(&[first.to_str().unwrap()], 0)
+  );
+  assert_eq!(
+    query(&["--installation", "--", "--json"], 0),
+    query(&[second.to_str().unwrap()], 0)
+  );
+  query(&["--", "--installation"], 0);
+  for args in [
+    &["--installation"][..],
+    &["--installation", " "],
+    &["--installation", "-x"],
+    &["--installation", "--"],
+    &["--installation", "Main", "extra"],
+    &["path", "--installation", "Main"],
+    &["--installation", "--installation", "Main"],
+  ] {
+    assert_eq!(query(args, 2)["error"]["code"], "invalid_arguments");
+  }
+  fs::remove_file(first.join("ChilloutVR.exe")).unwrap();
+  assert_eq!(
+    query(&["--installation", "Straße One"], 2)["error"]["code"],
+    "invalid_directory"
+  );
+  assert_eq!(fs::read_to_string(config).unwrap(), source);
+}
