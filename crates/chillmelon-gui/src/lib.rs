@@ -57,13 +57,31 @@ impl App {
         self.screen = screen;
         Task::none()
       }
-      Message::Installations(message) => self
-        .installations
-        .update(message)
-        .map(Message::Installations),
+      Message::Installations(message) => {
+        let previous_id = selected.map(str::to_owned);
+        let previous_path = self
+          .installations
+          .selected_installation_path()
+          .map(ToOwned::to_owned);
+        let task = self.installations.update(message);
+        let id = self.installations.selected_installation_id();
+        let path = self.installations.selected_installation_path();
+        if (id, path) != (previous_id.as_deref(), previous_path.as_deref()) {
+          let _ = self.installed_mods.update_with_path(
+            installed_mods::Message::Status(Status::Empty),
+            id,
+            path,
+          );
+        }
+        task.map(Message::Installations)
+      }
       Message::InstalledMods(message) => self
         .installed_mods
-        .update(message, selected)
+        .update_with_path(
+          message,
+          selected,
+          self.installations.selected_installation_path(),
+        )
         .map(Message::InstalledMods),
       Message::Catalogue(message) => self
         .catalogue
@@ -85,7 +103,7 @@ impl App {
       Screen::Installations => self.installations.view().map(Message::Installations),
       Screen::InstalledMods => self
         .installed_mods
-        .view(selected)
+        .view_with_path(selected, self.installations.selected_installation_path())
         .map(Message::InstalledMods),
       Screen::Catalogue => self.catalogue.view(selected).map(Message::Catalogue),
     };
@@ -96,6 +114,30 @@ impl App {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn returning_to_a_selection_rejects_its_previous_scan() {
+    use installed_mods::Message::{Finished, Scan};
+    let mut app = App::default();
+    let select = |id: &str| Message::Installations(installations::Message::Select(Some(id.into())));
+    let _ = app.update(select("A"));
+    let _ = app.update(Message::InstalledMods(Scan));
+    assert_eq!(app.installed_mods.status, Status::Loading);
+    let _ = app.update(select("B"));
+    assert_eq!(app.installed_mods.status, Status::Empty);
+    let _ = app.update(select("A"));
+    let _ = app.update(Message::InstalledMods(Scan));
+    let _ = app.update(Message::InstalledMods(Finished(2, Ok("old".into()))));
+    assert_eq!(app.installed_mods.status, Status::Loading);
+    let _ = app.update(Message::InstalledMods(Finished(5, Ok("new".into()))));
+    assert_eq!(app.installed_mods.status, Status::Ready);
+    let _ = app.update(Message::Installations(installations::Message::Edit(
+      "draft".into(),
+    )));
+    assert_eq!(app.installed_mods.status, Status::Ready);
+    let _ = app.update(Message::Installations(installations::Message::Select(None)));
+    assert_eq!(app.installed_mods.status, Status::Empty);
+  }
 
   #[test]
   fn navigation_preserves_independent_screen_status() {
