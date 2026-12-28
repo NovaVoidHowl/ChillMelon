@@ -62,3 +62,26 @@ fn refresh_output_failure_preserves_the_cache() {
     assert_eq!(read_catalogue_cache(&path).unwrap().mods[0].id, 42);
   }
 }
+
+#[test]
+fn refresh_checks_the_resolved_cache_before_writing() {
+  let temp = tempfile::tempdir().unwrap();
+  let root = temp.path();
+  let game = root.join("game");
+  std::fs::create_dir_all(game.join("ChilloutVR_Data")).unwrap();
+  std::fs::write(game.join("ChilloutVR.exe"), []).unwrap();
+  assert!(!unsafe_cache_directory(&root.join("new/cache")));
+  assert!(!unsafe_cache_directory(&game.join("../safe")));
+  assert!(unsafe_cache_directory(&root.join("missing/../game/cache")));
+  assert!(!root.join("missing").exists());
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::symlink;
+    symlink(&game, root.join("alias")).unwrap();
+    symlink("absent", root.join("broken")).unwrap();
+    symlink("loop", root.join("loop")).unwrap();
+    for path in ["alias/cache", "broken/cache", "loop/cache"] {
+      assert!(unsafe_cache_directory(&root.join(path)), "{path}");
+    }
+  }
+}

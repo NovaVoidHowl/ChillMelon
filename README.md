@@ -136,7 +136,7 @@ If the result is missing or incomplete, inspect saved state before retrying:
 - After setup, run `chillmelon installation list --json` to check the configuration loads.
 - After registration, match both the name and canonical path in `data.installations` from that command.
   Recover the UUID from the matching entry’s `id`. Do not guess if the match is unclear.
-- After refresh, run `chillmelon catalogue list <cache-directory> --json` offline. Check the entries and
+- After refresh, run `chillmelon catalogue list --json` offline with the same cache choice. Check the entries and
   `last_successful_refresh_unix_seconds`. Cached results are always marked stale.
 
 Help and version use a string in `data.help` or `data.version`. Success exits with 0.
@@ -191,9 +191,10 @@ inspections. Check both before treating an empty list as proof that no mods exis
 
 ### Inspect installed mod state
 
-Run `chillmelon mod state <game-path> <cache-directory> [--json]`. Both paths are required.
-Use `--` before both paths if either starts with a dash. This runs the same validated scan as
-`mod list` and reads only the specified cache. It never uses a saved selection, contacts a service,
+Run `chillmelon mod state <game-path> [<cache-directory>] [--json]` or `chillmelon mod state --installation Main`.
+The latter uses the same saved name rules as `mod list`. Both accept `--cache-directory <path>` and `--json`.
+Use `--` before dash-prefixed values. This runs the same validated scan as
+`mod list` and reads the shared or explicit cache. It never uses a saved selection, contacts a service,
 or writes game or cache files. A completed scan exits 0 even if the catalogue is unavailable.
 
 Schema 1 keeps the files, issues and conflicts above. Instead of a single identification field:
@@ -210,12 +211,30 @@ Schema 1 keeps the files, issues and conflicts above. Instead of a single identi
 ### Catalogue browsing
 
 ```sh
-chillmelon catalogue refresh <cache-directory> [--json]
-chillmelon catalogue list <cache-directory> [--json]
-chillmelon catalogue search <cache-directory> <query> [--json]
-chillmelon catalogue details <cache-directory> <selector> [--json]
+chillmelon catalogue refresh
+chillmelon catalogue list --json
+chillmelon catalogue search "Example Mod"
+chillmelon catalogue details 42
+chillmelon catalogue list --cache-directory /data/chillmelon-cache
 ```
 
+All four accept `--json`. Catalogue commands and mod state share one cache across games and frontends.
+On Linux and Windows the default is `.chillmelon/cache/catalogue` under your home directory.
+Missing settings use this default without setup. To change it, close ChillMelon and add a top-level key
+to `.chillmelon/config.yaml` after explicit setup, for example:
+
+```yaml
+catalogue_cache_directory: '/data/chillmelon-cache'
+```
+
+Use an absolute path such as `'D:\ChillMelonCache'` on Windows. Remove the key to reset or use older versions.
+No cache moves automatically. For one command, use `--cache-directory <path>` or keep the old positional
+directory before the query or selector, after list or refresh, or after the game path. Combining both is an error.
+Explicit paths bypass malformed settings unless a saved name is needed. Otherwise settings errors stop the command.
+Only refresh writes cache files. Refresh rejects recognised game directories and their subdirectories.
+Refresh also rejects unresolved parent traversal. On Unix, new cache directories and their missing parents
+are private (0700 before umask). Existing permissions stay unchanged. Refresh does not create configuration.
+This check cannot guard against path replacement, incomplete games or hostile links.
 Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
 `catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
 GitHub flag list over HTTPS. These side files can change even on failure. A validated response atomically replaces
@@ -228,7 +247,7 @@ It returns each matching entry once in cache order. No matches means success wit
 Details selects by exact decimal ID or exact name, alias or version name. A numeric selector checks IDs only.
 Exactly one entry must match, even when IDs repeat. Use the ID from search to resolve shared names.
 Both commands trim the input and reject blank text. Text comparisons use Unicode lowercase.
-Quote text containing spaces. Put `--` before the directory for dash-prefixed arguments and `--json` before `--`.
+Quote text containing spaces. Put `--` before dash-prefixed values and `--json` before `--`.
 
 Details returns one entry in `mods`. Each version also has `description` and `approval_status`
 (`good`, `broken`, `retired`, `missing` or `unknown`). No version is assumed to be the latest.

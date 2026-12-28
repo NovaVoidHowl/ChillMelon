@@ -22,11 +22,12 @@ Usage:
   chillmelon installation list [--json]
   chillmelon mod list <game-path> [--json]
   chillmelon mod list --installation <name> [--json]
-  chillmelon mod state <game-path> <cache-directory> [--json]
-  chillmelon catalogue refresh <cache-directory> [--json]
-  chillmelon catalogue list <cache-directory> [--json]
-  chillmelon catalogue search <cache-directory> <query> [--json]
-  chillmelon catalogue details <cache-directory> <selector> [--json]
+  chillmelon mod state <game-path> [<cache-directory>] [--json]
+  chillmelon mod state --installation <name> [--cache-directory <path>] [--json]
+  chillmelon catalogue refresh [<cache-directory>] [--json]
+  chillmelon catalogue list [<cache-directory>] [--json]
+  chillmelon catalogue search [<cache-directory>] <query> [--json]
+  chillmelon catalogue details [<cache-directory>] <selector> [--json]
 
 Commands:
   config setup           Create empty settings without replacing existing settings
@@ -42,12 +43,14 @@ Commands:
   catalogue details      Show one cached entry by exact ID, name or alias
 
 Options:
+  --cache-directory      Supply a path instead of a positional cache for catalogue or mod state
   --json                 Write one JSON result to stdout
   -h, --help             Show this help
   -V, --version          Show the version
 
 Use -- before positional values starting with a dash, e.g. mod list --installation -- -Main.
-Loading existing configuration may create config.lock.
+Cache order: explicit path, catalogue_cache_directory, then ~/.chillmelon/cache/catalogue.
+Use a trusted directory outside the game. Loading settings for other commands may create config.lock.
 Mod listing does not identify catalogue entries.";
 
 enum Pipe {
@@ -210,7 +213,10 @@ fn main() -> ExitCode {
   };
   let state = group == "mod" && action == "state";
   let lookup = group == "catalogue" && (action == "search" || action == "details");
-  if state || lookup || (group == "installation" && action == "add") {
+  if state || lookup || (group == "catalogue" && (action == "refresh" || action == "list")) {
+    return catalogue::command(rest, state, lookup, action, json_mode).unwrap_or_else(bad_input);
+  }
+  if group == "installation" && action == "add" {
     let (first, second) = match rest {
       [name, path]
         if !rest
@@ -222,22 +228,7 @@ fn main() -> ExitCode {
       [separator, name, path] if separator == "--" => (name, path),
       _ => return bad_input(),
     };
-    if lookup {
-      let Some(text) = second.to_str().map(str::trim) else {
-        return bad_input();
-      };
-      if first.is_empty() || text.is_empty() {
-        return bad_input();
-      }
-      return catalogue::lookup(first.as_ref(), text, action == "details", json_mode);
-    }
     let (name, path) = (first, second);
-    if state {
-      if name.is_empty() || path.is_empty() {
-        return bad_input();
-      }
-      return inspect(name.as_ref(), Some(path.as_ref()), true, json_mode);
-    }
     let Some(name) = name.to_str() else {
       return bad_input();
     };
@@ -261,8 +252,7 @@ fn main() -> ExitCode {
     };
     return mod_list::by_name(name, json_mode);
   }
-  let catalogue = group == "catalogue" && (action == "refresh" || action == "list");
-  if !catalogue && !list_mods && (group != "installation" || action != "validate") {
+  if !list_mods && (group != "installation" || action != "validate") {
     return bad_input();
   }
   let path = match rest {
@@ -272,9 +262,6 @@ fn main() -> ExitCode {
   };
   if path.is_empty() {
     return bad_input();
-  }
-  if catalogue {
-    return catalogue::run(path.as_ref(), action == "refresh", json_mode);
   }
   inspect(path.as_ref(), None, list_mods, json_mode)
 }

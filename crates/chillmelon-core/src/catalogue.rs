@@ -528,7 +528,14 @@ fn load_catalogue_cache(path: &Path) -> Result<(u64, CatalogueSnapshot), Catalog
 
 fn lock_cache(path: &Path) -> io::Result<fs::File> {
   if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::DirBuilderExt;
+      // The first refresh may create .chillmelon before setup.
+      builder.mode(0o700);
+    }
+    builder.recursive(true).create(parent)?;
   }
   // Lock a stable sibling file: atomic replacement changes the cache file itself.
   // Keep the handle alive through persist, and never unlink the lock file.

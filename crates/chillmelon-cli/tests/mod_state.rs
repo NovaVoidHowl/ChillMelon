@@ -19,10 +19,9 @@ fn run(args: &[&str], code: i32) -> Value {
 }
 
 #[test]
-fn requires_both_paths() {
+fn requires_an_explicit_target() {
   for args in [
     &[][..],
-    &["game"],
     &["", "cache"],
     &["game", ""],
     &["game", "-cache"],
