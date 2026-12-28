@@ -72,8 +72,13 @@ the current direction and remaining open questions; they are not user or install
 
 Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `cargo run -p chillmelon-gui --locked`.
 
-Installations, Installed Mods and Catalogue are read-only placeholders. Navigation stays in memory. The GUI does
-not read game files, contact services or save settings. Run `cargo test -p chillmelon-gui --locked` without a desktop.
+### Installations
+
+Scan saved folders and Steam, then choose **Use**. To switch, choose another folder or enter a path and
+choose **Check and use**. Each choice is checked before use. Unsaved folders work without registration.
+The selection lasts for this session. Scanning and switching leave settings and game files unchanged.
+
+Run `cargo test -p chillmelon-gui --locked` without a desktop.
 
 ### Installed Mods
 
