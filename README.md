@@ -18,6 +18,7 @@ Proton.
 - [About the Project](#about-the-project)
 - [Planned Features](#planned-features)
 - [Project Status](#project-status)
+- [Desktop GUI](#desktop-gui)
 - [Command line](#command-line)
 - [Architecture and Distribution](#architecture-and-distribution)
 - [Contributing](#contributing)
@@ -57,7 +58,7 @@ the catalogue and reports installed-mod state. There is not yet a user interface
 ## Project Status
 
 **Early development.**\
-The repository contains a Rust core library, a small CLI and architecture decisions.
+The repository contains a Rust core library, a small CLI, an Iced GUI shell and architecture decisions.
 There are no builds, packages or releases to download.
 
 The foundation inspects game files without modifying them. It can write its own configuration, catalogue cache,
@@ -66,6 +67,13 @@ not implemented.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
+
+## Desktop GUI
+
+Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `cargo run -p chillmelon-gui --locked`.
+
+Installations, Installed Mods and Catalogue are read-only placeholders. Navigation stays in memory. The GUI does
+not read game files, contact services or save settings. Run `cargo test -p chillmelon-gui --locked` without a desktop.
 
 ## Command line
 
