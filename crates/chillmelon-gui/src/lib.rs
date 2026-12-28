@@ -133,12 +133,12 @@ mod tests {
       assert_eq!(app.installations.selected_installation_id(), None);
       let _ = app.view();
     }
-    let _ = app.update(Message::Installations(installations::Message::Select(
-      Some("chosen".into()),
-    )));
+    let _ = app.update(Message::Installations(installations::Message::Refresh));
     let _ = app.update(Message::Navigate(Screen::InstalledMods));
-    assert_eq!(app.installations.selected_installation_id(), Some("chosen"));
-    let _ = app.update(Message::Installations(installations::Message::Select(None)));
+    assert_eq!(app.installations.selected_installation_id(), None);
+    assert_eq!(app.installations.selected_installation_path(), None);
+    let _ = app.update(Message::Installations(installations::Message::Clear));
+    assert_eq!(app.installations.status, Status::Empty);
     let _ = app.update(Message::Navigate(Screen::Catalogue));
     assert_eq!(app.installations.selected_installation_id(), None);
   }
