@@ -301,6 +301,7 @@ mod tests {
     fs::write(game.join("ChilloutVR.exe"), []).unwrap();
     fs::create_dir_all(game.join("Mods/Broken")).unwrap();
     fs::write(game.join("Mods/Broken/test.dll"), b"bad").unwrap();
+    let game = game.canonicalize().unwrap();
     let direct = scan(Ok(&store), None, Some(&game)).unwrap();
     assert!(direct.contains("Malformed") && direct.contains("Broken"));
     assert!(direct.contains("unavailable") && direct.contains("Missing"));
