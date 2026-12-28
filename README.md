@@ -232,6 +232,8 @@ No cache moves automatically. For one command, use `--cache-directory <path>` or
 directory before the query or selector, after list or refresh, or after the game path. Combining both is an error.
 Explicit paths bypass malformed settings unless a saved name is needed. Otherwise settings errors stop the command.
 Only refresh writes cache files. Refresh rejects recognised game directories and their subdirectories.
+Refresh also rejects unresolved parent traversal. On Unix, new cache directories and their missing parents
+are private (0700 before umask). Existing permissions stay unchanged. Refresh does not create configuration.
 This check cannot guard against path replacement, incomplete games or hostile links.
 Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
 `catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate

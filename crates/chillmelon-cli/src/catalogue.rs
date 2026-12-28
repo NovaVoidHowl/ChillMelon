@@ -114,12 +114,12 @@ pub fn command(
 }
 
 fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
-  if refresh && inside_game(directory) {
+  if refresh && unsafe_cache_directory(directory) {
     return failure(
       json_mode,
       2,
       "invalid_directory",
-      "Choose a cache outside the game.",
+      "Choose a resolvable cache path outside the game.",
     );
   }
   let path = directory.join("catalogue.json");
@@ -133,17 +133,31 @@ fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
   display(std::io::stdout().lock(), result, json_mode, refresh)
 }
 
-fn inside_game(directory: &Path) -> bool {
-  std::path::absolute(directory).is_ok_and(|path| {
-    path
-      .ancestors()
-      .find_map(|parent| parent.canonicalize().ok())
-      .is_some_and(|root| {
-        root
-          .ancestors()
-          .any(|dir| chillmelon_core::validate_game_directory(dir).is_ok())
-      })
-  })
+fn unsafe_cache_directory(directory: &Path) -> bool {
+  use chillmelon_core::{GameDirectoryError, validate_game_directory};
+  let Ok(path) = std::path::absolute(directory) else {
+    return true;
+  };
+  for parent in path.ancestors() {
+    // Strip only missing names. Never skip an unresolved .. or a dangling link.
+    match parent.symlink_metadata() {
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent.file_name().is_some() => {
+        continue;
+      }
+      Err(_) => return true,
+      Ok(_) => {}
+    }
+    let Ok(root) = parent.canonicalize() else {
+      return true;
+    };
+    return root.ancestors().any(|dir| {
+      matches!(
+        validate_game_directory(dir),
+        Ok(()) | Err(GameDirectoryError::Io { .. })
+      )
+    });
+  }
+  true
 }
 
 fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> ExitCode {

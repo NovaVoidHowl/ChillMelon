@@ -126,3 +126,27 @@ fn shared_cache_and_explicit_targets() {
     assert_eq!(run(home, args, 2)["error"]["code"], "invalid_arguments");
   }
 }
+
+#[cfg(unix)]
+#[test]
+fn first_refresh_keeps_the_application_directory_private() {
+  use std::os::unix::fs::PermissionsExt;
+  let home = tempfile::tempdir().unwrap();
+  let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+  let app = home.path().join(".chillmelon");
+  let refresh = || {
+    let path = store.catalogue_directory(None).join("catalogue.json");
+    chillmelon_core::refresh_catalogue_with_fetcher_at(&path, std::time::UNIX_EPOCH, |_| {
+      Ok(include_str!("../../chillmelon-core/tests/fixtures/catalogue-valid.json").into())
+    });
+    assert!(path.is_file());
+    assert!(!app.join("config.yaml").exists());
+    assert!(!app.join("config.lock").exists());
+  };
+  let mode = || app.metadata().unwrap().permissions().mode() & 0o777;
+  refresh();
+  assert_eq!(mode(), 0o700);
+  fs::set_permissions(&app, fs::Permissions::from_mode(0o750)).unwrap();
+  refresh();
+  assert_eq!(mode(), 0o750);
+}
