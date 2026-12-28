@@ -13,7 +13,115 @@ use super::{failure, success, terminal_text};
 #[cfg(test)]
 mod tests;
 
-pub fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
+pub fn command(
+  args: &[std::ffi::OsString],
+  state: bool,
+  lookup_action: bool,
+  action: &std::ffi::OsStr,
+  json_mode: bool,
+) -> Option<ExitCode> {
+  use chillmelon_core::{ConfigurationError, ConfigurationStore, ConfigurationStoreError};
+  let mut values = Vec::new();
+  let mut cache = None;
+  let mut name = None;
+  let mut literal = false;
+  let mut args = args.iter();
+  while let Some(arg) = args.next() {
+    if !literal && arg == "--" {
+      literal = true;
+      if args.len() == 0 {
+        return None;
+      }
+      continue;
+    }
+    if !literal && (arg == "--cache-directory" || (state && arg == "--installation")) {
+      let mut value = args.next()?;
+      if value == "--" {
+        literal = true;
+        value = args.next()?;
+      }
+      if value.is_empty() || (!literal && value.as_encoded_bytes().starts_with(b"-")) {
+        return None;
+      }
+      if arg == "--installation" && name.is_none() {
+        name = Some(value.to_str().filter(|s| !s.trim().is_empty())?);
+      } else if arg == "--cache-directory" && cache.is_none() {
+        cache = Some(Path::new(value));
+      } else {
+        return None;
+      }
+    } else if arg.is_empty() || (!literal && arg.as_encoded_bytes().starts_with(b"-")) {
+      return None;
+    } else {
+      values.push(arg);
+    }
+  }
+  let query = if lookup_action {
+    let text = values.pop()?.to_str()?.trim();
+    if text.is_empty() {
+      return None;
+    }
+    Some(text)
+  } else {
+    None
+  };
+  let game = if state && name.is_none() {
+    if values.is_empty() {
+      return None;
+    }
+    Some(Path::new(values.remove(0)))
+  } else {
+    None
+  };
+  match values.as_slice() {
+    [] => (),
+    [path] if cache.is_none() && name.is_none() => cache = Some(Path::new(path)),
+    _ => return None,
+  }
+  let resolved;
+  if cache.is_none() || name.is_some() {
+    let store = match ConfigurationStore::for_current_user() {
+      Ok(store) => store,
+      Err(err) => return Some(super::config::report(json_mode, err)),
+    };
+    let config = match store.snapshot() {
+      Ok(config) => Some(config),
+      Err(ConfigurationStoreError::Configuration(ConfigurationError::Missing { .. }))
+        if name.is_none() =>
+      {
+        None
+      }
+      Err(err) => return Some(super::config::report(json_mode, err)),
+    };
+    resolved = store.catalogue_directory(config.as_ref());
+    cache = Some(cache.unwrap_or(&resolved));
+    if let Some(name) = name {
+      return Some(super::mod_list::inspect_named(
+        config.as_ref()?,
+        name,
+        cache,
+        json_mode,
+      ));
+    }
+  }
+  Some(if let Some(game) = game {
+    super::inspect(game, cache, true, json_mode)
+  } else if let Some(query) = query {
+    lookup(cache?, query, action == "details", json_mode)
+  } else {
+    run(cache?, action == "refresh", json_mode)
+  })
+}
+
+fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
+  if refresh && inside_game(directory) {
+    return failure(
+      json_mode,
+      2,
+      "invalid_directory",
+      "Choose a cache outside the game.",
+    );
+  }
   let path = directory.join("catalogue.json");
   let result = if refresh {
     refresh_data(refresh_catalogue(path))
@@ -25,7 +133,20 @@ pub fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
   display(std::io::stdout().lock(), result, json_mode, refresh)
 }
 
-pub fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> ExitCode {
+fn inside_game(directory: &Path) -> bool {
+  std::path::absolute(directory).is_ok_and(|path| {
+    path
+      .ancestors()
+      .find_map(|parent| parent.canonicalize().ok())
+      .is_some_and(|root| {
+        root
+          .ancestors()
+          .any(|dir| chillmelon_core::validate_game_directory(dir).is_ok())
+      })
+  })
+}
+
+fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> ExitCode {
   let mut snapshot = match read_catalogue_cache(&directory.join("catalogue.json")) {
     Ok(snapshot) => snapshot,
     Err(err) => return unavailable(json_mode, &err.to_string()),

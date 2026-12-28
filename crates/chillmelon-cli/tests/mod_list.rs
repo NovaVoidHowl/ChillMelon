@@ -144,6 +144,7 @@ fn help_aligns_full_commands_and_options() {
     "catalogue list",
     "catalogue search",
     "catalogue details",
+    "--cache-directory",
     "--json",
     "-h, --help",
     "-V, --version",

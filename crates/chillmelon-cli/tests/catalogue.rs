@@ -210,9 +210,9 @@ fn list_reads_a_validated_snapshot_offline() {
 }
 
 #[test]
-fn refresh_requires_a_directory_argument() {
+fn refresh_rejects_a_missing_override_value() {
   let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
-    .args(["catalogue", "refresh", "--json"])
+    .args(["catalogue", "refresh", "--cache-directory", "--json"])
     .output()
     .unwrap();
   assert_eq!(output.status.code(), Some(2));

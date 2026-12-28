@@ -174,6 +174,28 @@ impl ConfigurationStore {
     Ok(configuration)
   }
 
+  /// Read a snapshot without creating settings or lock files. Before the first
+  /// writer creates the lock, atomic replacement still gives a complete file.
+  pub fn snapshot(&self) -> Result<Configuration, ConfigurationStoreError> {
+    let path = self.directory.join("config.lock");
+    let _lock = match File::open(&path) {
+      Ok(file) => Some(
+        lock_file(file, false).map_err(|source| ConfigurationStoreError::Lock { path, source })?,
+      ),
+      Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+      Err(source) => return Err(ConfigurationStoreError::Lock { path, source }),
+    };
+    self.read().map(|(_, config)| config)
+  }
+
+  /// Resolve the shared cache from a previously read settings snapshot.
+  pub fn catalogue_directory(&self, config: Option<&Configuration>) -> PathBuf {
+    config
+      .and_then(Configuration::catalogue_cache_directory)
+      .map(Path::to_owned)
+      .unwrap_or_else(|| self.directory.join("cache/catalogue"))
+  }
+
   /// Add a user-chosen, validated game directory and return its new stable ID.
   pub fn add_installation(
     &self,
@@ -410,6 +432,10 @@ pub(crate) fn acquire_lock(directory: &Path, exclusive: bool) -> io::Result<File
     .create(true)
     .truncate(false)
     .open(directory.join("config.lock"))?;
+  lock_file(file, exclusive)
+}
+
+fn lock_file(file: File, exclusive: bool) -> io::Result<File> {
   let start = Instant::now();
   loop {
     let result = if exclusive {

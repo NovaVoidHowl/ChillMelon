@@ -11,8 +11,17 @@ pub fn by_name(name: &str, json_mode: bool) -> ExitCode {
     Ok(config) => config,
     Err(error) => return super::config::report(json_mode, error),
   };
+  inspect_named(&config, name, None, json_mode)
+}
+
+pub fn inspect_named(
+  config: &chillmelon_core::Configuration,
+  name: &str,
+  cache: Option<&Path>,
+  json_mode: bool,
+) -> ExitCode {
   match config.installation_by_name(name) {
-    Some(entry) => super::inspect(entry.path(), None, true, json_mode),
+    Some(entry) => super::inspect(entry.path(), cache, true, json_mode),
     None => super::failure(
       json_mode,
       2,
