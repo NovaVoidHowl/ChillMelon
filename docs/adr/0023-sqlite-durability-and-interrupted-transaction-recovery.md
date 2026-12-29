@@ -12,14 +12,14 @@ requires durable recovery evidence before any game-file change. This proposal su
 recovery of the SQLite store and the guarantees a future operation coordinator may rely on. Operation schemas,
 migrations, plan retention, backup formats, file mutation, rollback and cross-store protocols need their own review.
 
-### Current implementation
+## Existing evidence
 
-The implementation and tests were reviewed at `5fc27b3`; subsequent changes are noted below.
+The following checks describe the identity-only store. They do not qualify a storage profile.
 
 | Area | Current behaviour and implications |
 | --- | --- |
 | Bootstrap | `initialise()` requires caller confirmation and valid configuration. It refuses existing live-name sidecars, builds a version 1 database containing only `storage_identity`, commits, closes, synchronises the staged file and publishes without clobbering an existing database. There is no explicit parent-directory sync after publication or verified Windows metadata equivalent. The API relies on the caller to warn about history loss. |
-| Validation | At the reviewed revision, `validate()` could accept protected live WAL sidecars, contrary to ADR 0022. It now refuses existing sidecars and WAL-format headers before opening SQLite, then validates the identity and integrity under the storage lock. It does not verify an exact schema or distinguish rollback journal modes. A read-only WAL connection can require or create auxiliary files under SQLite's rules. [SQLite on read-only WAL](https://sqlite.org/wal.html#read_only_databases) |
+| Validation | `validate()` refuses existing sidecars and WAL-format headers before opening SQLite, then validates the identity and integrity under the storage lock. It does not verify an exact schema or distinguish rollback journal modes. A read-only WAL connection can require or create auxiliary files under SQLite's rules. [SQLite on read-only WAL](https://sqlite.org/wal.html#read_only_databases) |
 | Writable check | `check_writable()` refuses pre-existing `-journal`, `-wal` and `-shm`, checks the rollback-format header, validates through a read-only connection, rechecks sidecars, opens the guarded writer and verifies it is writable. The header distinguishes rollback format from WAL and cannot distinguish rollback journal modes. The writer sets and checks `temp_store=MEMORY`. There is no explicit production journal or synchronisation policy and the function releases all guards before returning. A hot journal therefore blocks this check. [SQLite file format](https://sqlite.org/fileformat.html#the_database_header) |
 | Protection and tests | The stable exclusive `operations.lock` has a ten-second acquisition timeout and is held through SQLite close. Linux checks private files and protected path components, with a no-follow SQLite open. Windows checks DACLs and holds ancestor and database handles that deny delete sharing. Tests exercise live sidecar checks, ordinary rollback, WAL, lock contention and concurrent initialisation. A later test-only fixture exercises SQLite recovery on a disposable copy after killing a transaction writer. The separate-user Windows probe includes the lock file in source. Its result for the reviewed revision was not independently verified. |
 
@@ -27,12 +27,55 @@ Source references for the current behaviour are the [store implementation](../..
 [integration tests](../../crates/chillmelon-core/tests/operation_store.rs) and
 [Windows access probe](../../tests/windows-effective-access/validate.ps1).
 
-## Proposed decision
+### What the tests establish
+
+| Implementation path | Integration test | Limit |
+| --- | --- | --- |
+| `initialise`, `require_database` | `missing_store_never_creates_anything_implicitly`, `initialisation_preserves_orphaned_sqlite_sidecars` | Refusal protects remnants. It cannot detect an older valid restore. |
+| `refuse_existing_sidecars`, `check_rollback_database_header` | `validation_preserves_existing_sidecars_and_refuses_wal_mode`, `writable_check_preserves_existing_sidecars_and_refuses_wal_mode` | A clean header cannot attest to the last writer's sync setting. |
+| `open_existing_writable`, `validate_database` | `writable_check_preserves_hot_journal_and_sqlite_recovers_a_copy`, `sqlite_retains_committed_identity_after_writer_termination` | The child flushes dirty pages before termination. Only the control commits first. Process death leaves OS caches alive and cannot prove power-loss durability. |
+
+### Synthetic journal pairs on Linux
+
+In `compare_paired_and_swapped_hot_journals`, each writer was killed after its pending identity reached the main
+file. A and B denote the two committed identities. Only disposable copies were opened for SQLite recovery.
+
+| Main file | Journal | Expected identity | Read identity |
+| --- | --- | --- | --- |
+| A | A | A | A |
+| B | B | B | B |
+| A | B | A | B |
+| B | A | B | A |
+
+All four copies opened and closed successfully. Each returned `ok` from `PRAGMA integrity_check` and lost its
+copy of the journal. On all four sources, `validate` and `check_writable` each refused the journal and left both
+files byte-for-byte unchanged.
+
+In these two swaps, integrity passed despite the unexpected identity. The test logs swapped outcomes without
+requiring SQLite to repeat them. This Linux run used fakeroot and the rustix libc backend for UID mapping.
+It does not establish behaviour for other pairs, Windows or power loss.
+
+### Synthetic stale journal on Linux
+
+In `observe_stale_journal_after_a_newer_commit`, a temporary database's old hot journal was captured after an
+interrupted write. The matching pair recovered the old identity on a disposable copy. The temporary source was then
+recovered and given a newer committed identity; the test deliberately reattached the old journal to that same
+database. Both ChillMelon checks refused the resulting set and preserved its bytes.
+
+On a disposable copy of that stale pair, SQLite restored the old identity rather than the newer committed one,
+returned `ok` from `PRAGMA integrity_check` and removed the copied journal. This is one Linux observation, not an
+assertion that every stale journal behaves this way or evidence of power-loss durability. The test records the
+outcome without requiring SQLite to repeat it.
+
+## Recommendations for review
+
+Keep sensitive records disabled on each profile until its evidence gates pass. Keep automatic recovery of the
+original database deferred even if a profile qualifies.
 
 ### Journal mode and connection policy
 
-Evaluate single-database rollback journalling with `journal_mode=DELETE` and `synchronous=EXTRA` as the first
-candidate. The existing exclusive storage lock limits the concurrency benefit of WAL. `DELETE` normally removes
+Prefer single-database rollback journalling with `journal_mode=DELETE` and `synchronous=EXTRA` for clean writers.
+The existing exclusive storage lock limits the concurrency benefit of WAL. `DELETE` normally removes
 the journal at commit and gives ordinary access a simple rule. Inspect the guarded database and sidecars before
 any SQLite access and accept only a supported rollback-format store with no existing sidecars. Return a diagnostic
 directing the caller to guarded recovery or review if evidence exists. This preflight is now applied to `validate()`.
@@ -48,6 +91,10 @@ relevant connection. Use typed, parameterised queries and separate migration acc
 extensions and `ATTACH` from the supported path. Protect temporary, staging and evidence files from creation through
 disposal. Memory-backed temporary storage does not cover rollback journals. [SQLite pragmas](https://sqlite.org/pragma.html),
 [SQLite connection configuration](https://sqlite.org/c3ref/c_dbconfig_defensive.html)
+
+Read back `delete` and synchronous level `3` outside a transaction on every writer, including staged creation.
+On refusal, mismatch or an unavailable setting, close without starting the transaction. Never fall back to a
+weaker setting. After close, treat any remaining sidecar as unexplained until reviewed.
 
 ### Guarded recovery and lock lifetime
 
@@ -93,9 +140,10 @@ final state is durable. Keep storage locks and SQLite transactions scoped to dat
 
 ### External clients and evidence
 
-Require all external SQLite readers and writers, including database browsers, to be closed throughout live access
-and recovery. `operations.lock` coordinates ChillMelon processes. SQLite locks can expose contention, but an idle
-external client may acquire a lock later, and successful locking or user confirmation cannot prove exclusion.
+Route supported inspection through protected snapshots. Require all external SQLite clients
+(including database browsers) to be closed throughout live access and recovery. `operations.lock` coordinates
+ChillMelon processes. SQLite locks can expose contention, but an idle external client can acquire a lock later.
+Neither successful locking nor user confirmation proves exclusion.
 Treat `BUSY`, relevant sharing violations or changes during preflight as a reason to stop, report and re-inspect on
 a fresh attempt. Where the exclusion assumption cannot be met, keep live recovery blocked. The protection boundary
 covers other unprivileged users and cooperating processes. Same-user malicious software and privileged users are
@@ -142,6 +190,11 @@ document exclusions that cannot be identified reliably. A platform may remain bl
 Qualify Linux and Windows independently against the same safety requirements, using platform-specific tests because
 their filesystems and SQLite VFS implementations have different durability behaviour.
 
+| First profile to qualify | Evidence required before acknowledgement |
+| --- | --- |
+| Native Linux, local ext4 | Trace the selected Unix VFS through journal unlink and directory sync. Check file and parent sync after publication. If a directory open failure can be hidden, require a checked persistence barrier or keep the profile blocked. |
+| Native Windows, local NTFS | Trace file flushes and test name publication and journal deletion across resets. Require a documented metadata guarantee or a separately qualified finalisation scheme. Do not infer one from `EXTRA`. |
+
 ### Failure handling and database loss
 
 | Observation | Proposed handling |
@@ -152,6 +205,23 @@ their filesystems and SQLite VFS implementations have different durability behav
 | Timeout, `BUSY`, or Windows sharing violation | Report contention or an unavailable store. Retry only within a bounded policy at a known safe boundary. No timeout establishes that another process is dead. |
 | Full disk, I/O, flush, rollback, close or post-check failure | Stop and preserve remaining evidence. If a write might have happened, treat the outcome as unknown and reconcile under a fresh guarded access before further work. Do not claim restoration on a failed check. |
 | Missing or replaced store, stale restore, foreign, corrupt or unsupported version | Block affected work and preserve available evidence. Report setup, assisted review or repair as applicable. Do not overwrite or infer that an empty or nominally valid store contains complete history. |
+
+#### Unknown commit outcome
+
+Record a stable operation and step identifier with the intended effect before attempting that effect. On a lost
+reply or uncertain commit, stop dependent work. Reacquire guards in ADR 0022 order and inspect the same identifier
+only after clean validation. If sidecars prevent access, preserve them and stay blocked. A matching committed
+step permits reporting only what it records. Compare independent backup and target evidence before resuming.
+An absent step permits retry only with proven current history and proof no external effect occurred. Conflicting
+or incomplete evidence requires review. Never replay a game-file change solely because a row is absent.
+
+#### Missing or restored history
+
+Reserve first-time setup for a confirmed new installation with no prior work. For existing installations, compare
+the store with independently protected records of the last accepted generation and progress, where available.
+Treat a gap, regression or unverifiable restore as lost history. Recheck on every restart. Clear each block only
+after reconciling outstanding intents, backups and actual files and durably recording the reviewed outcome.
+Where that cannot be done, keep the block across restarts.
 
 Before any empty replacement, require the existing warning and explicit consent. With existing installations,
 assess what independent evidence can be trusted and keep affected installations blocked until resolved. If the
@@ -186,6 +256,12 @@ must not override the safeguards for affected installations.
    locks, recoverable backups, workflow-specific crash ordering, and interrupted application reconciliation under
    ADRs 0009 and 0022. The SQLite tests alone cannot satisfy this gate.
 
+For each profile, retain a review record linking the exact build and storage settings to test logs, fault points,
+expected states and observed results. Include a stale but structurally valid restore and a restart after empty
+replacement. Both must retain the affected blocks. Missing evidence, a privacy failure, loss of acknowledged data
+or an ambiguous result that allows further changes fails the sensitive-record gate. Repeat affected checks after
+a profile change.
+
 Use temporary homes and synthetic data on native Linux and Windows. Capture the old and expected new committed
 states independently. Drive child processes with handshake barriers, and use fault hooks where a boundary inside
 SQLite or the VFS needs deterministic observation.
@@ -200,38 +276,6 @@ SQLite or the VFS needs deterministic observation.
 Injected errors exercise handling. Process kills exercise recovery without normal cleanup while OS and storage
 caches survive. Keep these results separate from power-loss evidence in the readiness review. Requalify material
 changes to the bundled SQLite or to the supported VFS, filesystem and cache profile.
-
-### Synthetic journal pairs on Linux
-
-In `compare_paired_and_swapped_hot_journals`, each writer was killed after its pending identity reached the main
-file. A and B denote the two committed identities. Only disposable copies were opened for SQLite recovery.
-
-| Main file | Journal | Expected identity | Read identity |
-| --- | --- | --- | --- |
-| A | A | A | A |
-| B | B | B | B |
-| A | B | A | B |
-| B | A | B | A |
-
-All four copies opened and closed successfully. Each returned `ok` from `PRAGMA integrity_check` and lost its
-copy of the journal. On all four sources, `validate` and `check_writable` each refused the journal and left both
-files byte-for-byte unchanged.
-
-In these two swaps, integrity passed despite the unexpected identity. The test logs swapped outcomes without
-requiring SQLite to repeat them. This Linux run used fakeroot and the rustix libc backend for UID mapping.
-It does not establish behaviour for other pairs, Windows or power loss.
-
-### Synthetic stale journal on Linux
-
-In `observe_stale_journal_after_a_newer_commit`, a temporary database's old hot journal was captured after an
-interrupted write. The matching pair recovered the old identity on a disposable copy. The temporary source was then
-recovered and given a newer committed identity; the test deliberately reattached the old journal to that same
-database. Both ChillMelon checks refused the resulting set and preserved its bytes.
-
-On a disposable copy of that stale pair, SQLite restored the old identity rather than the newer committed one,
-returned `ok` from `PRAGMA integrity_check` and removed the copied journal. This is one Linux observation, not an
-assertion that every stale journal behaves this way or evidence of power-loss durability. The test records the
-outcome without requiring SQLite to repeat it.
 
 ## Consequences and first implementation task
 
