@@ -2,7 +2,7 @@ pub mod catalogue;
 pub mod installations;
 pub mod installed_mods;
 
-use iced::widget::{button, column, row};
+use iced::widget::{button, column, radio, row, text};
 use iced::{Element, Task};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -13,8 +13,17 @@ pub enum Screen {
   Catalogue,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeChoice {
+  #[default]
+  System,
+  Light,
+  Dark,
+}
+
 #[derive(Clone, Debug)]
 pub enum Message {
+  ChooseTheme(ThemeChoice),
   Navigate(Screen),
   Installations(installations::Message),
   InstalledMods(installed_mods::Message),
@@ -43,6 +52,7 @@ impl Status {
 
 #[derive(Default)]
 pub struct App {
+  theme_choice: ThemeChoice,
   pub screen: Screen,
   pub installations: installations::State,
   pub installed_mods: installed_mods::State,
@@ -50,9 +60,21 @@ pub struct App {
 }
 
 impl App {
+  pub fn theme(&self) -> Option<iced::Theme> {
+    match self.theme_choice {
+      ThemeChoice::System => None,
+      ThemeChoice::Light => Some(iced::Theme::Light),
+      ThemeChoice::Dark => Some(iced::Theme::Dark),
+    }
+  }
+
   pub fn update(&mut self, message: Message) -> Task<Message> {
     let selected = self.installations.selected_installation_id();
     match message {
+      Message::ChooseTheme(choice) => {
+        self.theme_choice = choice;
+        Task::none()
+      }
       Message::Navigate(screen) => {
         self.screen = screen;
         Task::none()
@@ -91,6 +113,17 @@ impl App {
   }
 
   pub fn view(&self) -> Element<'_, Message> {
+    let choice = |label, value| radio(label, value, Some(self.theme_choice), Message::ChooseTheme);
+    let themes = row![
+      text("Theme"),
+      choice("System", ThemeChoice::System),
+      choice("Light", ThemeChoice::Light),
+      choice("Dark", ThemeChoice::Dark),
+    ]
+    .align_y(iced::Alignment::Center)
+    .spacing(12)
+    .wrap();
+
     let navigation = row![
       button("Installations").on_press(Message::Navigate(Screen::Installations)),
       button("Installed Mods").on_press(Message::Navigate(Screen::InstalledMods)),
@@ -107,13 +140,30 @@ impl App {
         .map(Message::InstalledMods),
       Screen::Catalogue => self.catalogue.view(selected).map(Message::Catalogue),
     };
-    column![navigation, content].spacing(16).padding(20).into()
+    column![navigation, themes, content]
+      .spacing(16)
+      .padding(20)
+      .into()
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn system_theme_is_the_default_and_can_be_restored() {
+    let mut app = App::default();
+    assert_eq!(app.theme(), None);
+    let _ = app.update(Message::ChooseTheme(ThemeChoice::Dark));
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+    let _ = app.update(Message::Navigate(Screen::Catalogue));
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+    let _ = app.update(Message::ChooseTheme(ThemeChoice::Light));
+    assert_eq!(app.theme(), Some(iced::Theme::Light));
+    let _ = app.update(Message::ChooseTheme(ThemeChoice::System));
+    assert_eq!(app.theme(), None);
+  }
 
   #[test]
   fn returning_to_a_selection_rejects_its_previous_scan() {

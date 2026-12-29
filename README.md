@@ -70,6 +70,11 @@ the current direction and remaining open questions; they are not user or install
 
 ## Desktop GUI
 
+The **Theme** picker appears on every screen. Each launch starts in **System**, which follows the desktop theme
+at startup and as it changes. If the desktop reports no preference at startup, Iced uses **Light**. On Linux,
+Iced uses the desktop settings portal. Choose **Light** or **Dark** to override the desktop immediately.
+Choose **System** to follow it again. The choice lasts until you close the app.
+
 ### Catalogue
 
 Choose **Read local cache** to browse without selecting a game. Search by name, alias or ID, then select a mod to
