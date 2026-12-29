@@ -70,6 +70,13 @@ the current direction and remaining open questions; they are not user or install
 
 ## Desktop GUI
 
+The **Theme** picker appears on every screen. **System** follows the desktop at startup and as it changes.
+An unknown desktop theme uses **Dark**. On Linux, Iced uses the desktop settings portal.
+Choose **Light** or **Dark** to override the desktop. Choose **System** to follow its latest setting again.
+
+After setup, ChillMelon saves your choice in the YAML `theme` field (`system`, `light` or `dark`).
+Older files without this field use **System**. If saving fails, the choice still applies for this session.
+
 ### Catalogue
 
 Choose **Read local cache** to browse without selecting a game. Search by name, alias or ID, then select a mod to

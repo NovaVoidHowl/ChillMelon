@@ -2,7 +2,7 @@ pub mod catalogue;
 pub mod installations;
 pub mod installed_mods;
 
-use iced::widget::{button, column, row};
+use iced::widget::{button, column, radio, row, text};
 use iced::{Element, Task};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -13,8 +13,17 @@ pub enum Screen {
   Catalogue,
 }
 
+pub use chillmelon_core::ThemeChoice;
+use chillmelon_core::{ConfigurationError, ConfigurationStore, ConfigurationStoreError};
+use iced::theme::Mode;
+
 #[derive(Clone, Debug)]
 pub enum Message {
+  ChooseTheme(ThemeChoice),
+  ThemeLoaded(Result<ThemeChoice, String>),
+  ThemeSaved(Result<(), String>),
+  InitialMode(Mode),
+  SystemChanged(Mode),
   Navigate(Screen),
   Installations(installations::Message),
   InstalledMods(installed_mods::Message),
@@ -43,6 +52,11 @@ impl Status {
 
 #[derive(Default)]
 pub struct App {
+  theme_choice: ThemeChoice,
+  system_mode: Option<Mode>,
+  theme_chosen: bool,
+  saving: Option<ThemeChoice>,
+  theme_error: Option<String>,
   pub screen: Screen,
   pub installations: installations::State,
   pub installed_mods: installed_mods::State,
@@ -50,9 +64,86 @@ pub struct App {
 }
 
 impl App {
+  pub fn boot() -> (Self, Task<Message>) {
+    let load = Task::perform(
+      async {
+        match ConfigurationStore::for_current_user().and_then(|store| store.snapshot()) {
+          Ok(config) => Ok(config.theme()),
+          Err(ConfigurationStoreError::Configuration(ConfigurationError::Missing { .. })) => {
+            Ok(ThemeChoice::System)
+          }
+          Err(error) => Err(format!("Cannot load theme: {error}")),
+        }
+      },
+      Message::ThemeLoaded,
+    );
+    (
+      Self::default(),
+      Task::batch([load, iced::system::theme().map(Message::InitialMode)]),
+    )
+  }
+
+  fn save_theme(&mut self) -> Task<Message> {
+    let choice = self.theme_choice;
+    self.saving = Some(choice);
+    Task::perform(
+      async move {
+        ConfigurationStore::for_current_user()
+          .and_then(|store| store.set_theme(choice))
+          .map_err(|error| format!("Cannot save theme: {error}"))
+      },
+      Message::ThemeSaved,
+    )
+  }
+
+  pub fn theme(&self) -> Option<iced::Theme> {
+    match self.theme_choice {
+      ThemeChoice::System => Some(match self.system_mode {
+        Some(Mode::Light) => iced::Theme::Light,
+        _ => iced::Theme::Dark,
+      }),
+      ThemeChoice::Light => Some(iced::Theme::Light),
+      ThemeChoice::Dark => Some(iced::Theme::Dark),
+    }
+  }
+
   pub fn update(&mut self, message: Message) -> Task<Message> {
     let selected = self.installations.selected_installation_id();
     match message {
+      Message::ChooseTheme(choice) => {
+        self.theme_choice = choice;
+        self.theme_chosen = true;
+        self.theme_error = None;
+        if self.saving.is_none() {
+          return self.save_theme();
+        }
+        Task::none()
+      }
+      Message::ThemeSaved(result) => {
+        // Keep one write in flight and coalesce clicks to the latest choice.
+        if self.saving.take() != Some(self.theme_choice) {
+          return self.save_theme();
+        }
+        self.theme_error = result.err();
+        Task::none()
+      }
+      Message::ThemeLoaded(result) => {
+        if !self.theme_chosen {
+          match result {
+            Ok(choice) => self.theme_choice = choice,
+            Err(error) => self.theme_error = Some(error),
+          }
+        }
+        Task::none()
+      }
+      Message::InitialMode(mode) => {
+        self.system_mode.get_or_insert(mode);
+        Task::none()
+      }
+      Message::SystemChanged(mode) => {
+        self.system_mode = Some(mode);
+        Task::none()
+      }
       Message::Navigate(screen) => {
         self.screen = screen;
         Task::none()
@@ -91,6 +182,17 @@ impl App {
   }
 
   pub fn view(&self) -> Element<'_, Message> {
+    let choice = |label, value| radio(label, value, Some(self.theme_choice), Message::ChooseTheme);
+    let themes = row![
+      text("Theme"),
+      choice("System", ThemeChoice::System),
+      choice("Light", ThemeChoice::Light),
+      choice("Dark", ThemeChoice::Dark),
+    ]
+    .align_y(iced::Alignment::Center)
+    .spacing(12)
+    .wrap();
+
     let navigation = row![
       button("Installations").on_press(Message::Navigate(Screen::Installations)),
       button("Installed Mods").on_press(Message::Navigate(Screen::InstalledMods)),
@@ -107,13 +209,60 @@ impl App {
         .map(Message::InstalledMods),
       Screen::Catalogue => self.catalogue.view(selected).map(Message::Catalogue),
     };
-    column![navigation, content].spacing(16).padding(20).into()
+    column![navigation, themes]
+      .push(self.theme_error.as_deref().map(text))
+      .push(content)
+      .spacing(16)
+      .padding(20)
+      .into()
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn system_theme_is_the_default_and_can_be_restored() {
+    let mut app = App::default();
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+    let _ = app.update(Message::SystemChanged(iced::theme::Mode::Light));
+    assert_eq!(app.theme(), Some(iced::Theme::Light));
+    let _ = app.update(Message::ChooseTheme(ThemeChoice::Dark));
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+    let _ = app.update(Message::ThemeLoaded(Ok(ThemeChoice::Light)));
+    let _ = app.update(Message::SystemChanged(iced::theme::Mode::Dark));
+    let _ = app.update(Message::SystemChanged(iced::theme::Mode::Light));
+    let _ = app.update(Message::InitialMode(iced::theme::Mode::Dark));
+    let _ = app.update(Message::Navigate(Screen::Catalogue));
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+    let _ = app.update(Message::ChooseTheme(ThemeChoice::Light));
+    assert_eq!(app.theme(), Some(iced::Theme::Light));
+    let _ = app.update(Message::ChooseTheme(ThemeChoice::System));
+    assert_eq!(app.theme(), Some(iced::Theme::Light));
+    let _ = app.update(Message::SystemChanged(iced::theme::Mode::None));
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+  }
+
+  #[test]
+  fn startup_and_pending_writes_respect_the_latest_choice() {
+    let mut app = App::default();
+    let _ = app.update(Message::InitialMode(Mode::Light));
+    assert_eq!(app.theme(), Some(iced::Theme::Light));
+    let _ = app.update(Message::ThemeLoaded(Ok(ThemeChoice::Dark)));
+    assert_eq!(app.theme(), Some(iced::Theme::Dark));
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
+      let _ = app.update(Message::ChooseTheme(choice));
+    }
+    assert_eq!(app.saving, Some(ThemeChoice::Light));
+    let _ = app.update(Message::ThemeSaved(Err("old".into())));
+    assert_eq!(app.saving, Some(ThemeChoice::System));
+    assert_eq!(app.theme_error, None);
+    let _ = app.update(Message::ThemeSaved(Err("failed".into())));
+    assert_eq!(app.saving, None);
+    assert_eq!(app.theme_error.as_deref(), Some("failed"));
+    assert_eq!(app.theme(), Some(iced::Theme::Light));
+  }
 
   #[test]
   fn returning_to_a_selection_rejects_its_previous_scan() {
