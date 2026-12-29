@@ -2,7 +2,7 @@ use crate::Status;
 use chillmelon_core::{
   CatalogueCacheError, CatalogueMod, CatalogueRefreshOutcome, CatalogueRefreshState,
   CatalogueSnapshot, ConfigurationError, ConfigurationStore, ConfigurationStoreError,
-  FlagListRefreshState, read_catalogue_cache, refresh_catalogue, unsafe_cache_directory,
+  FlagListRefreshState, read_catalogue_cache, refresh_catalogue, validate_cache_directory,
 };
 use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Element, Length, Task};
@@ -31,28 +31,31 @@ pub enum Message {
   Status(Status),
   Read,
   Refresh,
+  Cached(Option<LoadedCatalogue>),
+  RefreshFailed(String),
   Loaded(Result<LoadedCatalogue, String>),
   Search(String),
   Select(usize),
 }
 
-fn directory(store: &ConfigurationStore) -> Result<PathBuf, String> {
+fn directory(store: &ConfigurationStore, writing: bool) -> Result<PathBuf, String> {
   let config = match store.snapshot() {
     Ok(config) => Some(config),
     Err(ConfigurationStoreError::Configuration(ConfigurationError::Missing { .. })) => None,
     Err(error) => return Err(format!("Catalogue settings unavailable: {error}")),
   };
-  Ok(store.catalogue_directory(config.as_ref()))
+  let dir = store.catalogue_directory(config.as_ref());
+  if writing {
+    validate_cache_directory(&dir, config.as_ref())?;
+  }
+  Ok(dir)
 }
 
 fn refresh(
   store: &ConfigurationStore,
   fetch: impl FnOnce(&Path) -> CatalogueRefreshOutcome,
 ) -> Result<LoadedCatalogue, String> {
-  let dir = directory(store)?;
-  if unsafe_cache_directory(&dir) {
-    return Err("Choose a resolvable cache path outside the game.".into());
-  }
+  let dir = directory(store, true)?;
   let result = fetch(&dir.join("catalogue.json"));
   let (flags, flag_status) = match result.flags {
     FlagListRefreshState::Fresh(flags) => (flags, "Flags fresh".to_owned()),
@@ -88,7 +91,7 @@ fn refresh(
 }
 
 fn read(store: &ConfigurationStore) -> Result<LoadedCatalogue, String> {
-  let path = directory(store)?.join("catalogue.json");
+  let path = directory(store, false)?.join("catalogue.json");
   let snapshot = read_catalogue_cache(&path).map_err(|error| {
     let reason = match &error {
       CatalogueCacheError::Io { source, .. } if source.kind() == ErrorKind::NotFound => "missing",
@@ -145,6 +148,20 @@ fn details(item: &CatalogueMod) -> String {
   lines.join("\n")
 }
 
+fn refresh_task() -> Task<Message> {
+  Task::perform(
+    async {
+      let store = ConfigurationStore::for_current_user()
+        .map_err(|error| format!("Catalogue settings unavailable: {error}"))?;
+      refresh(&store, |path| refresh_catalogue(path))
+    },
+    |result| match result {
+      Ok(data) => Message::Loaded(Ok(data)),
+      Err(error) => Message::RefreshFailed(error),
+    },
+  )
+}
+
 impl State {
   pub fn update(
     &mut self,
@@ -154,20 +171,42 @@ impl State {
     match message {
       Message::Status(status) => self.status = status,
       Message::Read | Message::Refresh if self.status == Status::Loading => (),
-      Message::Read | Message::Refresh => {
+      Message::Refresh if self.loaded.is_none() => {
         self.status = Status::Loading;
         return Task::perform(
-          async move {
+          async {
+            ConfigurationStore::for_current_user()
+              .ok()
+              .and_then(|store| read(&store).ok())
+          },
+          Message::Cached,
+        );
+      }
+      Message::Cached(data) => {
+        self.loaded = data;
+        return refresh_task();
+      }
+      Message::Refresh => {
+        self.status = Status::Loading;
+        return refresh_task();
+      }
+      Message::Read => {
+        self.status = Status::Loading;
+        return Task::perform(
+          async {
             let store = ConfigurationStore::for_current_user()
               .map_err(|error| format!("Catalogue settings unavailable: {error}"))?;
-            if matches!(message, Message::Refresh) {
-              refresh(&store, |path| refresh_catalogue(path))
-            } else {
-              read(&store)
-            }
+            read(&store)
           },
           Message::Loaded,
         );
+      }
+      Message::RefreshFailed(error) => {
+        if let Some(data) = &mut self.loaded {
+          data.flags.clear();
+          data.summary = summary(&data.snapshot, "Stale catalogue", "Flags unknown");
+        }
+        self.status = Status::Error(error);
       }
       Message::Loaded(result) => {
         self.selected = None;
@@ -318,6 +357,30 @@ mod tests {
     let data = state.loaded.as_ref().unwrap();
     assert!(data.flags.is_empty());
     assert!(data.summary.contains("Flags unknown"));
+    let mut first = State::default();
+    assert_eq!(first.update(Message::Refresh, None).units(), 1);
+    assert_eq!(
+      first
+        .update(Message::Cached(read(&store).ok()), None)
+        .units(),
+      1
+    );
+    assert_eq!(first.status, Status::Loading);
+    assert!(first.results().any(|(_, item)| item.id == 42));
+    let _ = first.view(None);
+    let _ = state.update(Message::Loaded(run(789, true, true)), None);
+    assert_eq!(state.loaded.as_ref().unwrap().flags[&42], 7);
+    fs::remove_file(store.catalogue_directory(None).join("catalogue.json")).unwrap();
+    let _ = state.update(Message::Refresh, None);
+    let _ = state.update(
+      Message::RefreshFailed(run(900, false, false).unwrap_err()),
+      None,
+    );
+    assert!(matches!(&state.status, Status::Error(e) if e.contains("offline")));
+    let data = state.loaded.as_ref().unwrap();
+    assert!(data.summary.contains("Stale") && data.summary.contains("789"));
+    assert!(data.flags.is_empty());
+    assert!(state.results().any(|(_, item)| item.id == 42));
     fs::remove_dir_all(home).unwrap();
   }
 
@@ -330,6 +393,11 @@ mod tests {
     let store = ConfigurationStore::from_home(&home);
     assert!(refresh(&store, |_| panic!("unsafe fetch")).is_err());
     assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+    fs::remove_file(home.join("ChilloutVR.exe")).unwrap();
+    fs::create_dir(home.join(".chillmelon")).unwrap();
+    fs::write(home.join(".chillmelon/config.yaml"), format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", home.display())).unwrap();
+    assert!(refresh(&store, |_| panic!("registered game")).is_err());
+    assert!(!home.join(".chillmelon/cache").exists());
     fs::remove_dir_all(home).unwrap();
   }
 

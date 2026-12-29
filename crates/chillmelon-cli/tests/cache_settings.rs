@@ -95,6 +95,11 @@ fn shared_cache_and_explicit_targets() {
   assert_eq!(other["data"]["catalogue"]["state"], "unavailable");
   run(home, &["catalogue", "refresh", "game/cache"], 2);
   assert_eq!(common::snapshot(home), before);
+  fs::remove_file(game.join("ChilloutVR.exe")).unwrap();
+  let error = run(home, &["catalogue", "refresh", "game/cache"], 2);
+  assert_eq!(error["error"]["code"], "invalid_directory");
+  assert!(!game.join("cache").exists());
+  fs::write(game.join("ChilloutVR.exe"), []).unwrap();
   fs::write(
     &yaml,
     "version: 1\ninstallations: []\ncatalogue_cache_directory: relative\n",
@@ -106,6 +111,7 @@ fn shared_cache_and_explicit_targets() {
   );
   run(home, &["catalogue", "list", "custom"], 0);
   run(home, &["catalogue", "refresh"], 2);
+  run(home, &["catalogue", "refresh", "custom"], 2);
   run(
     home,
     &["mod", "state", "game", "--cache-directory", "custom"],
