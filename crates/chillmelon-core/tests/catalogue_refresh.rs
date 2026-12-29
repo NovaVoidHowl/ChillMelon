@@ -511,3 +511,54 @@ fn check_invalid_utf8_recovery(with_sequence: bool) {
   assert_eq!(snapshot.last_successful_refresh, test_time(2));
   assert_eq!(snapshot.mods[0].id, 42);
 }
+
+#[test]
+fn refresh_checks_the_resolved_cache_before_writing() {
+  let temp = tempfile::tempdir().unwrap();
+  let root = temp.path();
+  let safe = |path: &Path| chillmelon_core::validate_cache_directory(path, None).is_ok();
+  let game = root.join("game");
+  std::fs::create_dir_all(game.join("ChilloutVR_Data")).unwrap();
+  std::fs::write(game.join("ChilloutVR.exe"), []).unwrap();
+  assert!(safe(&root.join("new/cache")));
+  assert!(safe(&game.join("../safe")));
+  assert!(!safe(&root.join("missing/../game/cache")));
+  assert!(!root.join("missing").exists());
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::symlink;
+    symlink(&game, root.join("alias")).unwrap();
+    symlink("absent", root.join("broken")).unwrap();
+    symlink("loop", root.join("loop")).unwrap();
+    for path in ["alias/cache", "broken/cache", "loop/cache"] {
+      assert!(!safe(&root.join(path)), "{path}");
+    }
+  }
+}
+
+#[test]
+fn registered_paths_are_protected_even_when_missing() {
+  let temp = tempfile::tempdir().unwrap();
+  let root = temp.path();
+  let yaml = root.join("config.yaml");
+  let check = |game: &Path, cache: &Path| {
+    fs::write(&yaml, format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", game.display())).unwrap();
+    let config = chillmelon_core::load_configuration(&yaml).unwrap();
+    chillmelon_core::validate_cache_directory(cache, Some(&config))
+  };
+  let game = root.join("game");
+  assert!(check(&game, &game).is_err());
+  assert!(check(&game, &game.join("new/cache")).is_err());
+  assert!(check(&game, &root.join("game2")).is_ok());
+  assert!(!game.exists());
+  fs::create_dir(&game).unwrap();
+  #[cfg(unix)]
+  {
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&game, &alias).unwrap();
+    assert!(check(&alias, &game.join("cache")).is_err());
+    assert!(check(&game, &alias.join("cache")).is_err());
+    std::os::unix::fs::symlink("absent", root.join("broken")).unwrap();
+    assert!(check(&root.join("broken"), &root.join("safe")).is_err());
+  }
+}

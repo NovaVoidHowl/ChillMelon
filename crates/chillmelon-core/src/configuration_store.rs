@@ -311,6 +311,15 @@ impl ConfigurationStore {
 
   /// Select a registered installation for the GUI without changing CLI target requirements.
   pub fn select_installation(&self, id: Uuid) -> Result<(), ConfigurationStoreError> {
+    self.save_selection(id, None)
+  }
+
+  /// Reject a stale GUI choice if its path changed since discovery.
+  pub fn select_at_path(&self, id: Uuid, path: &Path) -> Result<(), ConfigurationStoreError> {
+    self.save_selection(id, Some(path))
+  }
+
+  fn save_selection(&self, id: Uuid, path: Option<&Path>) -> Result<(), ConfigurationStoreError> {
     self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
@@ -319,6 +328,9 @@ impl ConfigurationStore {
       .iter()
       .find(|item| item.id() == id)
       .ok_or_else(|| self.conflict(&format!("unknown installation ID: {id}")))?;
+    if path.is_some_and(|path| path != installation.path()) {
+      return Err(self.conflict("installation path changed; scan again"));
+    }
     validate_game_directory(installation.path()).map_err(|source| {
       ConfigurationStoreError::InvalidInstallation {
         path: installation.path().to_path_buf(),
@@ -328,6 +340,24 @@ impl ConfigurationStore {
     expected.selected_installation = Some(id);
     self.edit(&original, &expected, |root| {
       root.set("selected_installation", id.to_string().as_str());
+      Ok(())
+    })
+  }
+
+  /// Forget the GUI selection even when its game directory is unavailable.
+  pub fn clear_selection(&self, displayed_id: &str) -> Result<(), ConfigurationStoreError> {
+    self.require_configuration()?;
+    let _lock = self.lock(true)?;
+    let (original, mut expected) = self.read()?;
+    if expected
+      .selected_installation
+      .is_none_or(|id| id.to_string() != displayed_id)
+    {
+      return Err(self.conflict("saved selection changed; scan again"));
+    }
+    expected.selected_installation = None;
+    self.edit(&original, &expected, |root| {
+      root.set("selected_installation", None::<&str>);
       Ok(())
     })
   }

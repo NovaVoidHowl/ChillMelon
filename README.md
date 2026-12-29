@@ -79,9 +79,15 @@ Older files without this field use **System**. If saving fails, the choice still
 
 ### Catalogue
 
-Choose **Read local cache** to browse without selecting a game. Search by name, alias or ID, then select a mod to
-see its versions and approval statuses. The shared cache is stale. The screen shows the last successful refresh
-in Unix seconds. Flags remain unknown. This screen never fetches data, writes files or installs mods.
+Choose **Read local cache** to browse offline. Cached data is stale and flags are unknown.
+Choose **Refresh** to fetch the catalogue and flags in the background. Only refresh writes to the shared cache.
+On first refresh, browse the local cache while both requests run. If the disk cache becomes unavailable,
+a failed catalogue request keeps the displayed catalogue and marks it stale. Fresh flags still replace
+old markers. If flags fail to load or cannot be requested, the GUI clears old markers.
+Use a dedicated cache folder outside game folders. If refresh fails, browse the last valid cache or see why
+the catalogue is unavailable. The screen shows the last successful refresh in Unix seconds.
+Flag errors appear separately. Search by name, alias or ID and select a mod for versions and approval statuses.
+No game selection is needed. This screen never installs or updates mods or writes to game folders.
 
 Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `cargo run -p chillmelon-gui --locked`.
 
@@ -89,7 +95,14 @@ Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `ca
 
 Scan saved folders and Steam, then choose **Use**. To switch, choose another folder or enter a path and
 choose **Check and use**. Each choice is checked before use. Unsaved folders work without registration.
-The selection lasts for this session. Scanning and switching leave settings and game files unchanged.
+Manual and Steam choices last for this session only. They leave any saved choice in place.
+
+If settings are missing, choose **Set up settings**. Setup never replaces an existing file.
+To save a checked folder, enter a unique name and choose **Register folder**.
+Choose **Use** beside a saved name to remember it across restarts. ChillMelon checks the folder again
+at startup. **Clear selection** forgets a saved choice or drops the current session-only choice.
+If settings cannot be read or saved, check the error and scan again after fixing the problem.
+These actions leave game files unchanged.
 
 Run `cargo test -p chillmelon-gui --locked` without a desktop.
 
@@ -263,11 +276,14 @@ catalogue_cache_directory: '/data/chillmelon-cache'
 Use an absolute path such as `'D:\ChillMelonCache'` on Windows. Remove the key to reset or use older versions.
 No cache moves automatically. For one command, use `--cache-directory <path>` or keep the old positional
 directory before the query or selector, after list or refresh, or after the game path. Combining both is an error.
-Explicit paths bypass malformed settings unless a saved name is needed. Otherwise settings errors stop the command.
+Explicit paths bypass malformed settings only for offline commands without a saved name.
+CLI and GUI refresh must read any existing settings, even with an explicit cache path.
 Only refresh writes cache files. Refresh rejects recognised game directories and their subdirectories.
-Refresh also rejects unresolved parent traversal. On Unix, new cache directories and their missing parents
+Both reject saved installation folders and their subdirectories even if game files are missing.
+They resolve aliases and reject broken links or unresolved parent traversal.
+On Unix, new cache directories and their missing parents
 are private (0700 before umask). Existing permissions stay unchanged. Refresh does not create configuration.
-This check cannot guard against path replacement, incomplete games or hostile links.
+This check cannot guard against path replacement, unregistered incomplete games or hostile links.
 Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
 `catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
 GitHub flag list over HTTPS. These side files can change even on failure. A validated response atomically replaces
