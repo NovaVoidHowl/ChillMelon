@@ -169,13 +169,28 @@ fn details(item: &CatalogueMod) -> String {
   lines.join("\n")
 }
 
+async fn run_refresh(
+  work: impl FnOnce() -> Result<LoadedCatalogue, RefreshFailure> + Send + 'static,
+) -> Result<LoadedCatalogue, RefreshFailure> {
+  let (sender, receiver) = iced::futures::channel::oneshot::channel();
+  std::thread::Builder::new()
+    .name("catalogue-refresh".into())
+    .spawn(move || {
+      let _ = sender.send(work());
+    })
+    .map_err(|error| format!("Could not start catalogue refresh: {error}"))?;
+  receiver
+    .await
+    .map_err(|_| "Catalogue refresh worker stopped unexpectedly".to_owned())?
+}
+
 fn refresh_task() -> Task<Message> {
   Task::perform(
-    async {
+    run_refresh(|| {
       let store = ConfigurationStore::for_current_user()
         .map_err(|error| format!("Catalogue settings unavailable: {error}"))?;
       refresh(&store, |path| refresh_catalogue(path))
-    },
+    }),
     |result| match result {
       Ok(data) => Message::Loaded(Ok(data)),
       Err(error) => Message::RefreshFailed(error),
@@ -325,6 +340,27 @@ impl State {
 mod tests {
   use super::*;
   use std::fs;
+
+  #[test]
+  fn blocked_refresh_allows_other_work_to_progress() {
+    use iced::futures::{channel::oneshot, executor::block_on, future::join};
+    use std::{sync::mpsc, time::Duration};
+
+    let (started, ready) = oneshot::channel();
+    let (release, blocked) = mpsc::channel();
+    let refresh = run_refresh(move || {
+      started.send(()).unwrap();
+      blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+      Err("fake refresh completed".to_owned().into())
+    });
+    let other_work = async {
+      ready.await.unwrap();
+      release.send(()).unwrap();
+    };
+
+    let (result, ()) = block_on(join(refresh, other_work));
+    assert_eq!(result.unwrap_err().error, "fake refresh completed");
+  }
 
   #[test]
   fn refresh_keeps_the_last_good_snapshot_and_reports_flags_separately() {
