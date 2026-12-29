@@ -56,6 +56,7 @@ impl Choice {
 #[derive(Clone, Debug, Default)]
 pub struct Results {
   choices: Vec<Choice>,
+  steam_paths: Vec<PathBuf>,
   issues: Vec<String>,
   invalid_unsaved: bool,
   missing: bool,
@@ -64,6 +65,20 @@ pub struct Results {
 }
 
 impl Results {
+  fn reload(store: &ConfigurationStore, paths: Vec<PathBuf>) -> Self {
+    let mut steam = SteamDiscovery::default();
+    let mut issues = Vec::new();
+    for path in paths {
+      match Choice::unsaved(path).check() {
+        Ok(CheckedChoice(valid)) => steam.installations.push(valid.path),
+        Err(error) => issues.push(error),
+      }
+    }
+    let mut results = scan(store.snapshot(), Ok(steam));
+    results.issues.extend(issues);
+    results
+  }
+
   fn recheck(mut self, unsaved: Option<PathBuf>) -> Self {
     if let Some(path) = unsaved
       && let Err(error) = Choice::unsaved(path).check()
@@ -80,13 +95,18 @@ fn scan(
   steam: Result<SteamDiscovery, String>,
 ) -> Results {
   let mut results = Results::default();
-  let mut seen = std::collections::HashSet::new();
-  let mut add = |choice: Choice| {
+  let mut seen = std::collections::HashMap::new();
+  let mut add = |choice: Choice, preferred: bool| {
     let key = choice
       .path
       .canonicalize()
       .unwrap_or_else(|_| choice.path.clone());
-    if seen.insert(key) {
+    if let Some(&index) = seen.get(&key) {
+      if preferred {
+        results.choices[index] = choice;
+      }
+    } else {
+      seen.insert(key, results.choices.len());
       results.choices.push(choice);
     }
   };
@@ -95,7 +115,7 @@ fn scan(
       results.remembered = config.selected_installation().map(|id| id.to_string());
       for item in config.installations() {
         match Choice::saved(item).check() {
-          Ok(CheckedChoice(valid)) => add(valid),
+          Ok(CheckedChoice(valid)) => add(valid, Some(item.id()) == config.selected_installation()),
           Err(error) => results.issues.push(error),
         }
       }
@@ -111,8 +131,9 @@ fn scan(
   }
   match steam {
     Ok(report) => {
-      for path in report.installations {
-        add(Choice::unsaved(path));
+      results.steam_paths = report.installations;
+      for path in &results.steam_paths {
+        add(Choice::unsaved(path.clone()), false);
       }
       results
         .issues
@@ -125,6 +146,7 @@ fn scan(
   results
 }
 
+#[cfg(test)]
 fn saved(store: &ConfigurationStore) -> Results {
   scan(store.snapshot(), Ok(SteamDiscovery::default()))
 }
@@ -236,6 +258,7 @@ impl State {
         return task;
       }
       Message::Save(change) => {
+        let paths = self.results.steam_paths.clone();
         self.status = Status::Loading;
         self.generation += 1;
         let generation = self.generation;
@@ -248,7 +271,7 @@ impl State {
             ConfigurationStore::for_current_user()
               .and_then(|store| {
                 change.apply(&store)?;
-                Ok(saved(&store).recheck(unsaved))
+                Ok(Results::reload(&store, paths).recheck(unsaved))
               })
               .map_err(|error| format!("Cannot save settings: {error}"))
           },
@@ -567,6 +590,63 @@ mod tests {
     assert_eq!(state.selected_installation_path(), None);
     assert_eq!(fs::read_to_string(file).unwrap(), yaml);
     assert!(!settings.join("config.lock").exists());
+    fs::remove_dir_all(home).unwrap();
+  }
+
+  #[test]
+  fn saves_recheck_steam_choices() {
+    let home = std::env::temp_dir().join(format!("gui-steam-{}", std::process::id()));
+    let store = ConfigurationStore::from_home(&home);
+    let game = home.join("Game");
+    let other = home.join("Other");
+    for path in [&game, &other] {
+      fs::create_dir_all(path.join("ChilloutVR_Data")).unwrap();
+      fs::write(path.join("ChilloutVR.exe"), []).unwrap();
+    }
+    let mut steam = SteamDiscovery::default();
+    steam.installations.extend([game.clone(), other.clone()]);
+    let mut results = scan(store.snapshot(), Ok(steam));
+    for change in [
+      Change::Setup,
+      Change::Register("Main".into(), game.clone()),
+      Change::Clear,
+    ] {
+      change.apply(&store).unwrap();
+      results = Results::reload(&store, results.steam_paths);
+      assert_eq!(results.choices.len(), 2);
+      assert_eq!(results.choices[1].path, other);
+    }
+    assert!(results.choices[0].id.is_some());
+    fs::remove_file(other.join("ChilloutVR.exe")).unwrap();
+    let checked = Results::reload(&store, results.steam_paths);
+    assert_eq!(checked.choices.len(), 1);
+    assert!(!checked.issues.is_empty());
+
+    fs::remove_dir_all(home).unwrap();
+  }
+
+  #[test]
+  fn restore_prefers_remembered_alias() {
+    let home = std::env::temp_dir().join(format!("gui-alias-{}", std::process::id()));
+    let store = ConfigurationStore::from_home(&home);
+    let game = home.join("Game");
+    fs::create_dir_all(game.join("ChilloutVR_Data")).unwrap();
+    fs::write(game.join("ChilloutVR.exe"), []).unwrap();
+    Change::Setup.apply(&store).unwrap();
+    let id = "22222222-2222-4222-8222-222222222222";
+    let alias = game.join("ChilloutVR_Data").join("..");
+    fs::write(
+      home.join(".chillmelon/config.yaml"),
+      format!(
+        "version: 1\nselected_installation: {id}\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n  - id: {id}\n    name: Alias\n    path: '{}'\n",
+        game.display(), alias.display()
+      ),
+    ).unwrap();
+    let mut state = State::default();
+    let _ = state.update(Message::Restored(0, saved(&store)));
+    assert_eq!(state.selected_installation_id(), Some(id));
+    assert_eq!(state.results.choices.len(), 1);
+    assert_eq!(state.selected_path, Some(alias));
     fs::remove_dir_all(home).unwrap();
   }
 
