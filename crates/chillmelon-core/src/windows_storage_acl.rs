@@ -149,7 +149,12 @@ fn verify_owner(
   Ok(())
 }
 
-fn verify_acl(file: &File, path: &Path, directory: bool) -> Result<(), OperationStoreError> {
+fn verify_acl(
+  file: &File,
+  path: &Path,
+  directory: bool,
+  require_protected: bool,
+) -> Result<(), OperationStoreError> {
   let user = UserSid::current().map_err(|error| io_error(path, error))?;
   let descriptor = Descriptor::read(file).map_err(|error| io_error(path, error))?;
   verify_owner(&descriptor, &user, path)?;
@@ -159,7 +164,7 @@ fn verify_acl(file: &File, path: &Path, directory: bool) -> Result<(), Operation
       "missing or null DACL grants unrestricted access",
     ));
   }
-  if directory {
+  if require_protected {
     let mut control = 0;
     let mut revision = 0;
     // SAFETY: descriptor and output pointers are valid for this call.
@@ -269,7 +274,12 @@ fn open(path: &Path, directory: bool, write_dac: bool) -> Result<File, Operation
 
 pub(crate) fn check_directory(path: &Path) -> Result<(), OperationStoreError> {
   let file = open(path, true, false)?;
-  verify_acl(&file, path, true)
+  verify_acl(&file, path, true, true)
+}
+
+pub(crate) fn check_configuration_directory(path: &Path) -> Result<(), OperationStoreError> {
+  let file = open(path, true, false)?;
+  verify_acl(&file, path, true, false)
 }
 
 pub(crate) fn check_open_file(file: &File, path: &Path) -> Result<(), OperationStoreError> {
@@ -281,7 +291,7 @@ pub(crate) fn check_open_file(file: &File, path: &Path) -> Result<(), OperationS
   if information.nNumberOfLinks != 1 {
     return Err(insecure(path, "file has additional hard links"));
   }
-  verify_acl(file, path, false)
+  verify_acl(file, path, false, false)
 }
 
 pub(crate) fn open_checked_file(path: &Path) -> Result<File, OperationStoreError> {
@@ -290,11 +300,10 @@ pub(crate) fn open_checked_file(path: &Path) -> Result<File, OperationStoreError
   Ok(file)
 }
 
-pub(crate) fn protect_directory(path: &Path) -> Result<(), OperationStoreError> {
-  let file = open(path, true, true)?;
-  let user = UserSid::current().map_err(|error| io_error(path, error))?;
-  let old = Descriptor::read(&file).map_err(|error| io_error(path, error))?;
-  verify_owner(&old, &user, path)?;
+fn directory_descriptor(
+  path: &Path,
+  user: &UserSid,
+) -> Result<LocalAllocation, OperationStoreError> {
   let mut sid_string = null_mut();
   // SAFETY: user SID is valid and sid_string is a valid output slot.
   if unsafe { ConvertSidToStringSidW(user.as_ptr(), &mut sid_string) } == 0 {
@@ -330,7 +339,41 @@ pub(crate) fn protect_directory(path: &Path) -> Result<(), OperationStoreError> 
   {
     return Err(io_error(path, io::Error::last_os_error()));
   }
-  let _allocation = LocalAllocation(security_descriptor);
+  Ok(LocalAllocation(security_descriptor))
+}
+
+pub(crate) fn create_configuration_directory(path: &Path) -> Result<(), OperationStoreError> {
+  use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+  use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+  let user = UserSid::current().map_err(|error| io_error(path, error))?;
+  let descriptor = directory_descriptor(path, &user)?;
+  let attributes = SECURITY_ATTRIBUTES {
+    nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+    lpSecurityDescriptor: descriptor.0,
+    bInheritHandle: 0,
+  };
+  let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+  if wide.contains(&0) {
+    return Err(insecure(path, "invalid directory name"));
+  }
+  wide.push(0);
+  // SAFETY: the terminated path, attributes and descriptor live through creation.
+  if unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } == 0 {
+    let error = io::Error::last_os_error();
+    if error.kind() != io::ErrorKind::AlreadyExists {
+      return Err(io_error(path, error));
+    }
+  }
+  Ok(())
+}
+
+pub(crate) fn protect_directory(path: &Path) -> Result<(), OperationStoreError> {
+  let file = open(path, true, true)?;
+  let user = UserSid::current().map_err(|error| io_error(path, error))?;
+  let old = Descriptor::read(&file).map_err(|error| io_error(path, error))?;
+  verify_owner(&old, &user, path)?;
+  let allocation = directory_descriptor(path, &user)?;
+  let security_descriptor = allocation.0;
   let mut present = 0;
   let mut dacl = null_mut();
   let mut defaulted = 0;
@@ -363,7 +406,7 @@ pub(crate) fn protect_directory(path: &Path) -> Result<(), OperationStoreError> 
       source: io::Error::from_raw_os_error(result as i32),
     });
   }
-  verify_acl(&file, path, true)
+  verify_acl(&file, path, true, true)
 }
 
 fn insecure(path: &Path, detail: &str) -> OperationStoreError {

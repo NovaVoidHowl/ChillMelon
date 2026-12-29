@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread;
@@ -146,11 +146,25 @@ impl ConfigurationStore {
 
   /// Explicitly initialise an empty configuration, without replacing an existing file.
   pub fn setup(&self) -> Result<(), ConfigurationStoreError> {
+    let _home = guard_path(
+      self
+        .directory
+        .parent()
+        .ok_or(ConfigurationStoreError::HomeUnavailable)?,
+    )
+    .map_err(|source| io_error("cannot protect configuration home", &self.directory, source))?;
     create_directory(&self.directory)?;
+    let _directory = guard_directory(&self.directory).map_err(|source| {
+      io_error(
+        "cannot protect configuration directory",
+        &self.directory,
+        source,
+      )
+    })?;
     hide_directory(&self.directory)?;
     let _lock = self.lock(true)?;
     let path = self.config_path();
-    let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)
+    let mut temporary = stage(&self.directory)
       .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
     temporary
       .write_all(INITIAL_CONFIGURATION.as_bytes())
@@ -168,7 +182,7 @@ impl ConfigurationStore {
 
   /// Load configuration while holding a shared inter-process lock.
   pub fn load(&self) -> Result<Configuration, ConfigurationStoreError> {
-    self.require_configuration()?;
+    let _directory = self.require_configuration()?;
     let _lock = self.lock(false)?;
     let (_, configuration) = self.read()?;
     Ok(configuration)
@@ -177,8 +191,9 @@ impl ConfigurationStore {
   /// Read a snapshot without creating settings or lock files. Before the first
   /// writer creates the lock, atomic replacement still gives a complete file.
   pub fn snapshot(&self) -> Result<Configuration, ConfigurationStoreError> {
+    let _directory = self.require_configuration()?;
     let path = self.directory.join("config.lock");
-    let _lock = match File::open(&path) {
+    let _lock = match checked_open(&path, false) {
       Ok(file) => Some(
         lock_file(file, false).map_err(|source| ConfigurationStoreError::Lock { path, source })?,
       ),
@@ -203,7 +218,7 @@ impl ConfigurationStore {
     game_path: impl AsRef<Path>,
   ) -> Result<Uuid, ConfigurationStoreError> {
     let game_path = game_path.as_ref();
-    self.require_configuration()?;
+    let _directory = self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
     let name = self.valid_name(&expected, name, None)?;
@@ -267,7 +282,7 @@ impl ConfigurationStore {
 
   /// Change an installation's display name without changing its ID or path.
   pub fn rename_installation(&self, id: Uuid, name: &str) -> Result<(), ConfigurationStoreError> {
-    self.require_configuration()?;
+    let _directory = self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
     let name = self.valid_name(&expected, name, Some(id))?;
@@ -292,7 +307,7 @@ impl ConfigurationStore {
 
   /// Change only the theme in the latest validated configuration.
   pub fn set_theme(&self, theme: ThemeChoice) -> Result<(), ConfigurationStoreError> {
-    self.require_configuration()?;
+    let _directory = self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
     expected.theme = theme;
@@ -320,7 +335,7 @@ impl ConfigurationStore {
   }
 
   fn save_selection(&self, id: Uuid, path: Option<&Path>) -> Result<(), ConfigurationStoreError> {
-    self.require_configuration()?;
+    let _directory = self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
     let installation = expected
@@ -346,7 +361,7 @@ impl ConfigurationStore {
 
   /// Forget the GUI selection even when its game directory is unavailable.
   pub fn clear_selection(&self, displayed_id: &str) -> Result<(), ConfigurationStoreError> {
-    self.require_configuration()?;
+    let _directory = self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
     if expected
@@ -366,10 +381,9 @@ impl ConfigurationStore {
     self.directory.join("config.yaml")
   }
 
-  fn require_configuration(&self) -> Result<(), ConfigurationStoreError> {
+  fn require_configuration(&self) -> Result<Vec<File>, ConfigurationStoreError> {
     let path = self.config_path();
-    fs::metadata(&path).map_err(|source| read_error(&path, source))?;
-    Ok(())
+    require_path(&path).map_err(Into::into)
   }
 
   fn lock(&self, exclusive: bool) -> Result<File, ConfigurationStoreError> {
@@ -380,7 +394,7 @@ impl ConfigurationStore {
 
   fn read(&self) -> Result<(String, Configuration), ConfigurationStoreError> {
     let path = self.config_path();
-    let contents = fs::read_to_string(&path).map_err(|source| read_error(&path, source))?;
+    let contents = read_checked(&path).map_err(|source| read_error(&path, source))?;
     let config = parse_configuration(&path, &contents)?;
     Ok((contents, config))
   }
@@ -423,13 +437,13 @@ impl ConfigurationStore {
     if comments != edited_comments {
       return Err(self.edit_error("the edit would change or remove comments"));
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)
+    let mut temporary = stage(&self.directory)
       .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
     temporary
       .write_all(edited.as_bytes())
       .and_then(|()| temporary.as_file().sync_all())
       .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
-    let current = fs::read_to_string(&path)
+    let current = read_checked(&path)
       .map_err(|source| io_error("cannot recheck configuration", &path, source))?;
     if current != original {
       return Err(self.conflict("file changed while saving; retry after reviewing it"));
@@ -474,13 +488,130 @@ impl ConfigurationStore {
   }
 }
 
+fn protection_error(error: crate::OperationStoreError) -> io::Error {
+  match error {
+    crate::OperationStoreError::Io { source, .. } => source,
+    crate::OperationStoreError::InsecureStorage { path, detail } => io::Error::new(
+      io::ErrorKind::PermissionDenied,
+      format!(
+        "unsafe configuration storage at {}: {detail}",
+        path.display()
+      ),
+    ),
+    other => io::Error::new(io::ErrorKind::PermissionDenied, other.to_string()),
+  }
+}
+
+// Linux ownership and write checks keep each checked name stable. Windows
+// needs every no-delete handle until the last read, cleanup or rename.
+fn guard_path(path: &Path) -> io::Result<Vec<File>> {
+  #[cfg(target_os = "linux")]
+  {
+    crate::operation_store::check_storage_path(path).map_err(protection_error)?;
+    Ok(Vec::new())
+  }
+  #[cfg(windows)]
+  {
+    crate::windows_storage_path::hold_storage_ancestors(path)
+  }
+  #[cfg(not(any(windows, target_os = "linux")))]
+  {
+    Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      "configuration protection unavailable",
+    ))
+  }
+}
+
+fn guard_directory(path: &Path) -> io::Result<Vec<File>> {
+  let guard = guard_path(path)?;
+  #[cfg(target_os = "linux")]
+  {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+      return Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "configuration directory must belong to you and deny writes by others",
+      ));
+    }
+  }
+  #[cfg(windows)]
+  crate::windows_storage_acl::check_configuration_directory(path).map_err(protection_error)?;
+  Ok(guard)
+}
+
+pub(crate) fn require_path(path: &Path) -> Result<Vec<File>, ConfigurationError> {
+  let directory = path.parent().unwrap_or(Path::new("."));
+  let guard = guard_directory(directory).map_err(|source| read_error(path, source))?;
+  fs::symlink_metadata(path).map_err(|source| read_error(path, source))?;
+  Ok(guard)
+}
+
+fn check_file(file: &File, path: &Path) -> io::Result<()> {
+  #[cfg(target_os = "linux")]
+  crate::operation_store::check_owned_file(
+    path,
+    &file.metadata()?,
+    rustix::process::geteuid().as_raw(),
+  )
+  .map_err(protection_error)?;
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "expected a regular configuration file without reparse points",
+      ));
+    }
+    crate::windows_storage_acl::check_open_file(file, path).map_err(protection_error)?;
+  }
+  Ok(())
+}
+
+fn checked_open(path: &Path, create_lock: bool) -> io::Result<File> {
+  let mut options = OpenOptions::new();
+  options.read(true).write(create_lock).create(create_lock);
+  #[cfg(target_os = "linux")]
+  {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    options
+      .mode(0o600)
+      .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY).bits() as i32);
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+      FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    options
+      .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+  }
+  let file = options.open(path)?;
+  check_file(&file, path)?;
+  Ok(file)
+}
+
+pub(crate) fn read_checked(path: &Path) -> io::Result<String> {
+  let mut contents = String::new();
+  checked_open(path, false)?.read_to_string(&mut contents)?;
+  Ok(contents)
+}
+
+fn stage(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
+  let temporary = tempfile::NamedTempFile::new_in(directory)?;
+  check_file(temporary.as_file(), temporary.path())?;
+  Ok(temporary)
+}
+
 pub(crate) fn acquire_lock(directory: &Path, exclusive: bool) -> io::Result<File> {
-  let file = OpenOptions::new()
-    .read(true)
-    .write(true)
-    .create(true)
-    .truncate(false)
-    .open(directory.join("config.lock"))?;
+  let file = checked_open(&directory.join("config.lock"), true)?;
   lock_file(file, exclusive)
 }
 
@@ -516,6 +647,18 @@ fn io_error(action: &'static str, path: &Path, source: io::Error) -> Configurati
   }
 }
 
+#[cfg(windows)]
+fn create_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
+  crate::windows_storage_acl::create_configuration_directory(path).map_err(|e| {
+    io_error(
+      "cannot create configuration directory",
+      path,
+      protection_error(e),
+    )
+  })
+}
+
+#[cfg(not(windows))]
 fn create_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
   let builder = fs::DirBuilder::new();
   #[cfg(unix)]
@@ -527,7 +670,7 @@ fn create_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
   };
   match builder.create(path) {
     Ok(()) => Ok(()),
-    Err(source) if source.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+    Err(source) if source.kind() == io::ErrorKind::AlreadyExists => Ok(()),
     Err(source) => Err(io_error(
       "cannot create application directory",
       path,
@@ -573,6 +716,45 @@ fn hide_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn refuses_same_content_replacement_with_an_extra_link() {
+    let home = tempfile::tempdir().unwrap();
+    let store = ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let _directory = store.require_configuration().unwrap();
+    let _lock = store.lock(true).unwrap();
+    let (original, expected) = store.read().unwrap();
+    let other = home.path().join("replacement");
+    fs::write(&other, &original).unwrap();
+    let result = store.edit(&original, &expected, |_| {
+      fs::remove_file(store.config_path()).unwrap();
+      fs::hard_link(&other, store.config_path()).unwrap();
+      Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(other).unwrap(), original);
+    assert_eq!(fs::read_dir(&store.directory).unwrap().count(), 2);
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn update_blocks_replacement_of_home_and_lock() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = parent.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let store = ConfigurationStore::from_home(&home);
+    store.setup().unwrap();
+    let guard = store.require_configuration().unwrap();
+    let lock = store.lock(true).unwrap();
+    let moved = parent.path().join("moved");
+    assert!(fs::rename(&home, &moved).is_err());
+    assert!(fs::rename(store.directory.join("config.lock"), &moved).is_err());
+    drop(lock);
+    drop(guard);
+    fs::rename(home, moved).unwrap();
+  }
 
   #[test]
   fn refuses_to_overwrite_an_external_edit_during_an_update() {

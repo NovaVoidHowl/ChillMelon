@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -180,7 +179,9 @@ struct RawInstallation {
 /// A missing configuration and its parent directory are not created.
 pub fn load_configuration(path: impl AsRef<Path>) -> Result<Configuration, ConfigurationError> {
   let path = path.as_ref();
-  fs::metadata(path).map_err(|source| read_error(path, source))?;
+  let absolute = std::path::absolute(path).map_err(|source| read_error(path, source))?;
+  let path = absolute.as_path();
+  let _directory = crate::configuration_store::require_path(path)?;
   let directory = path
     .parent()
     .filter(|parent| !parent.as_os_str().is_empty())
@@ -192,7 +193,8 @@ pub fn load_configuration(path: impl AsRef<Path>) -> Result<Configuration, Confi
       source,
     }
   })?;
-  let contents = fs::read_to_string(path).map_err(|source| read_error(path, source))?;
+  let contents =
+    crate::configuration_store::read_checked(path).map_err(|source| read_error(path, source))?;
   parse_configuration(path, &contents)
 }
 

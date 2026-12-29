@@ -42,9 +42,11 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
     $suffixes = if ($Mode -eq 'wal') { @('', '-wal', '-shm') } else { @('', '-journal') }
     $files = @($suffixes | ForEach-Object { "$database$_" })
     $files += (Join-Path $directory 'operations.lock')
+    $files += (Join-Path $directory 'config.lock')
+    $files += (Join-Path $directory 'config.yaml')
     foreach ($path in $files) {
       if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Expected SQLite file not present: $path"
+        throw "Expected storage file not present: $path"
       }
     }
     [AccessProbe]::Run(
