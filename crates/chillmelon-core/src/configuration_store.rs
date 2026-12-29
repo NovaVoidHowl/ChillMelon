@@ -345,10 +345,16 @@ impl ConfigurationStore {
   }
 
   /// Forget the GUI selection even when its game directory is unavailable.
-  pub fn clear_selection(&self) -> Result<(), ConfigurationStoreError> {
+  pub fn clear_selection(&self, displayed_id: &str) -> Result<(), ConfigurationStoreError> {
     self.require_configuration()?;
     let _lock = self.lock(true)?;
     let (original, mut expected) = self.read()?;
+    if expected
+      .selected_installation
+      .is_none_or(|id| id.to_string() != displayed_id)
+    {
+      return Err(self.conflict("saved selection changed; scan again"));
+    }
     expected.selected_installation = None;
     self.edit(&original, &expected, |root| {
       root.set("selected_installation", None::<&str>);

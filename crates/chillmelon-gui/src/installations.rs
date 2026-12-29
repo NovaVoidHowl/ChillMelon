@@ -184,7 +184,7 @@ pub fn restore() -> Task<Message> {
 pub enum Change {
   Setup,
   Register(String, PathBuf),
-  Clear,
+  Clear(String),
 }
 
 impl Change {
@@ -192,7 +192,7 @@ impl Change {
     match self {
       Self::Setup => store.setup(),
       Self::Register(name, path) => store.add_installation(&name, path).map(|_| ()),
-      Self::Clear => store.clear_selection(),
+      Self::Clear(id) => store.clear_selection(&id),
     }
   }
 }
@@ -260,21 +260,8 @@ impl State {
         return Task::none();
       }
       Message::Restored(_, results) => {
-        if let Some(id) = &results.remembered
-          && let Some(choice) = results
-            .choices
-            .iter()
-            .find(|choice| choice.id.as_ref() == Some(id))
-        {
-          self.selected_installation_id = choice.id.clone();
-          self.selected_path = Some(choice.path.clone());
-        }
-        let unavailable = results.remembered.is_some() && self.selected_path.is_none();
-        let task = self.update(Message::Scanned(self.generation, results));
-        if unavailable {
-          self.status = Status::Error("Saved selection unavailable. Choose a folder again.".into());
-        }
-        return task;
+        self.selected_installation_id = results.remembered.clone();
+        return self.update(Message::Scanned(self.generation, results));
       }
       Message::Save(change) => {
         let steam = self.results.steam.clone();
@@ -302,14 +289,15 @@ impl State {
       }
       Message::Saved(_, Err(error)) => self.status = Status::Error(error),
       Message::Clear => {
-        let persist = self.selected_installation_id.is_some()
-          || (self.selected_path.is_none() && self.results.remembered.is_some());
+        let saved = if self.selected_path.take().is_some() {
+          self.selected_installation_id.take()
+        } else {
+          self.results.remembered.clone()
+        };
         self.generation += 1;
         self.status = self.results.status();
-        self.selected_installation_id = None;
-        self.selected_path = None;
-        if persist {
-          return self.update(Message::Save(Change::Clear));
+        if let Some(id) = saved {
+          return self.update(Message::Save(Change::Clear(id)));
         }
       }
       Message::Edit(value) => self.manual = value,
@@ -350,15 +338,24 @@ impl State {
           self.selected_path = None;
           self.status =
             Status::Error("Unsaved selection unavailable. Choose a folder again.".into());
-        } else if self.selected_installation_id.is_some()
-          && !results.choices.iter().any(|choice| {
-            choice.id == self.selected_installation_id
-              && Some(&choice.path) == self.selected_path.as_ref()
-          })
-        {
-          self.selected_installation_id = None;
-          self.selected_path = None;
-          self.status = Status::Error("Saved selection unavailable. Choose a folder again.".into());
+        } else if self.selected_installation_id.is_some() {
+          // Only saved choices validated by this scan may replace the active one.
+          let selected = results.remembered.as_ref().and_then(|id| {
+            results.choices.iter().find(|choice| {
+              choice.id.as_ref() == Some(id)
+                && (choice.id != self.selected_installation_id
+                  || self
+                    .selected_path
+                    .as_ref()
+                    .is_none_or(|path| path == &choice.path))
+            })
+          });
+          self.selected_installation_id = selected.and_then(|choice| choice.id.clone());
+          self.selected_path = selected.map(|choice| choice.path.clone());
+          if selected.is_none() {
+            self.status =
+              Status::Error("Saved selection unavailable. Choose a folder again.".into());
+          }
         }
         self.results = results;
       }
@@ -411,6 +408,9 @@ impl State {
     .spacing(12);
     if let Some(path) = &self.selected_path {
       content = content.push(text(format!("Selected: {}", path.display())));
+    }
+    if let Some(id) = &self.results.remembered {
+      content = content.push(text(format!("Saved installation ID: {id}")));
     }
     if self.selected_path.is_some() || self.results.remembered.is_some() {
       let label = if self.selected_path.is_none() {
@@ -643,11 +643,7 @@ mod tests {
     let mut steam = chillmelon_core::discover_steam_installations_from(&[home.join("bad-steam")]);
     steam.installations.extend([game.clone(), other.clone()]);
     let mut results = scan(store.snapshot(), Ok(steam));
-    for change in [
-      Change::Setup,
-      Change::Register("Main".into(), game.clone()),
-      Change::Clear,
-    ] {
+    for change in [Change::Setup, Change::Register("Main".into(), game.clone())] {
       change.apply(&store).unwrap();
       results = Results::reload(&store, results.steam);
       assert!(results.issues.is_empty());
@@ -656,6 +652,15 @@ mod tests {
       assert_eq!(results.choices.len(), 2);
       assert_eq!(results.choices[1].path, other);
     }
+    let choice = results.choices[0].clone();
+    choice.clone().use_saved(&store).unwrap();
+    Change::Clear(choice.id.unwrap()).apply(&store).unwrap();
+    results = Results::reload(&store, results.steam);
+    assert!(results.issues.is_empty());
+    assert_eq!(results.steam.issues.len(), 1);
+    assert!(results.steam.issues[0].contains("bad-steam"));
+    assert_eq!(results.choices.len(), 2);
+    assert_eq!(results.choices[1].path, other);
     assert!(results.choices[0].id.is_some());
     fs::remove_file(other.join("ChilloutVR.exe")).unwrap();
     let checked = Results::reload(&store, results.steam);
@@ -687,6 +692,56 @@ mod tests {
     assert_eq!(state.selected_installation_id(), Some(id));
     assert_eq!(state.results.choices.len(), 1);
     assert_eq!(state.selected_path, Some(alias));
+    let main = "11111111-1111-4111-8111-111111111111";
+    store.select_installation(main.parse().unwrap()).unwrap();
+    let _ = state.update(Message::Scanned(0, saved(&store)));
+    assert_eq!(state.selected_installation_id(), Some(main));
+    assert_eq!(state.selected_path, Some(game));
+    fs::remove_dir_all(home).unwrap();
+  }
+
+  #[test]
+  fn rescan_tracks_external_selection_and_removal() {
+    let home = std::env::temp_dir().join(format!("gui-rescan-{}", std::process::id()));
+    let store = ConfigurationStore::from_home(&home);
+    fs::create_dir_all(&home).unwrap();
+    store.setup().unwrap();
+    let register = |name: &str| {
+      let path = home.join(name);
+      fs::create_dir_all(path.join("ChilloutVR_Data")).unwrap();
+      fs::write(path.join("ChilloutVR.exe"), []).unwrap();
+      store.add_installation(name, path).unwrap()
+    };
+    let first = register("First");
+    let second = register("Second");
+    store.select_installation(first).unwrap();
+    let mut state = State::default();
+    let _ = state.update(Message::Restored(0, saved(&store)));
+    let stale_clear = Change::Clear(state.selected_installation_id.clone().unwrap());
+    store.select_installation(second).unwrap();
+    assert!(stale_clear.apply(&store).is_err());
+    assert_eq!(
+      store.snapshot().unwrap().selected_installation(),
+      Some(second)
+    );
+    let _ = state.update(Message::Scanned(0, saved(&store)));
+    assert_eq!(state.selected_installation_id, Some(second.to_string()));
+    assert_eq!(state.selected_path, Some(home.join("Second")));
+    let mut manual = State::default();
+    let path = home.join("First");
+    let _ = manual.update(Message::Checked(0, Choice::unsaved(path.clone()).check()));
+    let _ = manual.update(Message::Scanned(
+      0,
+      saved(&store).recheck(Some(path.clone())),
+    ));
+    assert_eq!(manual.selected_path, Some(path));
+    assert_eq!(manual.selected_installation_id, None);
+    assert_eq!(manual.update(Message::Clear).units(), 0);
+    Change::Clear(second.to_string()).apply(&store).unwrap();
+    let _ = state.update(Message::Scanned(0, saved(&store)));
+    assert_eq!(state.selected_installation_id, None);
+    assert_eq!(state.selected_path, None);
+    assert_eq!(state.update(Message::Clear).units(), 0);
     fs::remove_dir_all(home).unwrap();
   }
 
@@ -746,7 +801,9 @@ mod tests {
     assert!(state.selected_path.is_none());
     assert!(!state.results.issues.is_empty());
     assert!(matches!(state.status, Status::Error(_)));
-    Change::Clear.apply(&store).unwrap();
+    Change::Clear(stale.id.clone().unwrap())
+      .apply(&store)
+      .unwrap();
     assert!(store.snapshot().unwrap().selected_installation().is_none());
     fs::write(&file, "version: bad").unwrap();
     assert!(saved(&store).unavailable);
@@ -755,7 +812,11 @@ mod tests {
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
     assert!(saved(&store).unavailable);
-    assert!(Change::Clear.apply(&store).is_err());
+    assert!(
+      Change::Clear(stale.id.clone().unwrap())
+        .apply(&store)
+        .is_err()
+    );
     assert!(stale.use_saved(&store).is_err());
     fs::remove_dir_all(home).unwrap();
   }
