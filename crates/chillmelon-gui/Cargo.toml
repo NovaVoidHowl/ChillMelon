@@ -1,0 +1,15 @@
+[package]
+name = "chillmelon-gui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chillmelon-core = { path = "../chillmelon-core" }
+iced = { version = "0.14.0", default-features = false, features = [
+  "linux-theme-detection",
+  "tiny-skia",
+  "thread-pool",
+  "wayland",
+  "x11",
+] }

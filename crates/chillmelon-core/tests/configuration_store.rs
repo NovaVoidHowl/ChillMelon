@@ -116,6 +116,7 @@ fn adding_and_selecting_installations_validates_and_preserves_comments() {
   store.setup().unwrap();
   let path = home.path().join(".chillmelon/config.yaml");
   fs::write(&path, "# top comment\nversion: 1  # version comment\ninstallations: [] # games\nselected_installation: null # choice\n# trailing comment\n").unwrap();
+  store.set_theme(chillmelon_core::ThemeChoice::Dark).unwrap();
   let first = home.path().join("game # 'one'");
   let second = home.path().join("game two");
   game(&first);
@@ -126,6 +127,7 @@ fn adding_and_selecting_installations_validates_and_preserves_comments() {
   store.rename_installation(second_id, "  Another  ").unwrap();
   store.select_installation(id).unwrap();
   let config = store.load().unwrap();
+  assert_eq!(config.theme(), chillmelon_core::ThemeChoice::Dark);
   assert_eq!(config.installations().len(), 2);
   assert_eq!(config.installations()[0].id(), id);
   assert_eq!(config.installations()[0].name(), "Straße");
@@ -463,4 +465,32 @@ fn waiting_writer_can_continue_after_lock_holder_is_terminated() {
   assert!(writer_status.is_none(), "writer did not wait for the lock");
   assert!(status.success());
   assert_eq!(store.load().unwrap().installations().len(), 1);
+}
+
+#[test]
+fn theme_survives_installation_edits_and_protects_invalid_settings() {
+  use chillmelon_core::ThemeChoice;
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  let path = home.path().join(".chillmelon/config.yaml");
+  assert!(store.set_theme(ThemeChoice::Dark).is_err());
+  assert!(!path.exists());
+  store.setup().unwrap();
+  assert_eq!(store.snapshot().unwrap().theme(), ThemeChoice::System);
+  let game_path = home.path().join("game");
+  game(&game_path);
+  store.set_theme(ThemeChoice::Light).unwrap();
+  let id = store.add_installation("Game", &game_path).unwrap();
+  store.select_installation(id).unwrap();
+  assert_eq!(store.load().unwrap().theme(), ThemeChoice::Light);
+  for choice in [ThemeChoice::Dark, ThemeChoice::System] {
+    store.set_theme(choice).unwrap();
+    let config = store.snapshot().unwrap();
+    assert_eq!(config.theme(), choice);
+    assert_eq!(config.selected_installation(), Some(id));
+  }
+  let bad = "version: 1\ninstallations: []\ntheme: invalid\n";
+  fs::write(&path, bad).unwrap();
+  assert!(store.set_theme(ThemeChoice::Light).is_err());
+  assert_eq!(fs::read_to_string(path).unwrap(), bad);
 }

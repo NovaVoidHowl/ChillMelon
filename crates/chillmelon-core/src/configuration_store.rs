@@ -11,7 +11,7 @@ use uuid::Uuid;
 use yaml_edit::{Mapping, YamlFile};
 
 use crate::configuration::{
-  Configuration, ConfigurationError, Installation, parse_configuration, read_error,
+  Configuration, ConfigurationError, Installation, ThemeChoice, parse_configuration, read_error,
 };
 use crate::{GameDirectoryError, validate_game_directory};
 
@@ -286,6 +286,25 @@ impl ConfigurationStore {
         .as_mapping()
         .ok_or_else(|| self.edit_error("installation cannot be edited without losing content"))?;
       mapping.set("name", name);
+      Ok(())
+    })
+  }
+
+  /// Change only the theme in the latest validated configuration.
+  pub fn set_theme(&self, theme: ThemeChoice) -> Result<(), ConfigurationStoreError> {
+    self.require_configuration()?;
+    let _lock = self.lock(true)?;
+    let (original, mut expected) = self.read()?;
+    expected.theme = theme;
+    self.edit(&original, &expected, |root| {
+      root.set(
+        "theme",
+        match theme {
+          ThemeChoice::System => "system",
+          ThemeChoice::Light => "light",
+          ThemeChoice::Dark => "dark",
+        },
+      );
       Ok(())
     })
   }

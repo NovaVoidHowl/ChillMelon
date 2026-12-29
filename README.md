@@ -18,6 +18,7 @@ Proton.
 - [About the Project](#about-the-project)
 - [Planned Features](#planned-features)
 - [Project Status](#project-status)
+- [Desktop GUI](#desktop-gui)
 - [Command line](#command-line)
 - [Architecture and Distribution](#architecture-and-distribution)
 - [Contributing](#contributing)
@@ -57,7 +58,7 @@ the catalogue and reports installed-mod state. There is not yet a user interface
 ## Project Status
 
 **Early development.**\
-The repository contains a Rust core library, a small CLI and architecture decisions.
+The repository contains a Rust core library, a small CLI, an Iced GUI shell and architecture decisions.
 There are no builds, packages or releases to download.
 
 The foundation inspects game files without modifying them. It can write its own configuration, catalogue cache,
@@ -66,6 +67,38 @@ not implemented.
 
 Planning decisions are recorded in [the architecture decision records](docs/adr/README.md). These documents describe
 the current direction and remaining open questions; they are not user or installation instructions.
+
+## Desktop GUI
+
+The **Theme** picker appears on every screen. **System** follows the desktop at startup and as it changes.
+An unknown desktop theme uses **Dark**. On Linux, Iced uses the desktop settings portal.
+Choose **Light** or **Dark** to override the desktop. Choose **System** to follow its latest setting again.
+
+After setup, ChillMelon saves your choice in the YAML `theme` field (`system`, `light` or `dark`).
+Older files without this field use **System**. If saving fails, the choice still applies for this session.
+
+### Catalogue
+
+Choose **Read local cache** to browse without selecting a game. Search by name, alias or ID, then select a mod to
+see its versions and approval statuses. The shared cache is stale. The screen shows the last successful refresh
+in Unix seconds. Flags remain unknown. This screen never fetches data, writes files or installs mods.
+
+Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `cargo run -p chillmelon-gui --locked`.
+
+### Installations
+
+Scan saved folders and Steam, then choose **Use**. To switch, choose another folder or enter a path and
+choose **Check and use**. Each choice is checked before use. Unsaved folders work without registration.
+The selection lasts for this session. Scanning and switching leave settings and game files unchanged.
+
+Run `cargo test -p chillmelon-gui --locked` without a desktop.
+
+### Installed Mods
+
+Select an installation, open **Installed Mods** and choose **Scan**. The scan reads active, Broken and Retired
+folders under Mods and Plugins. It lists each DLL, its reported details, conflicts and scan issues.
+Catalogue matches use the shared offline cache. Cached data is stale. If unavailable, identification is limited
+to local metadata. Scans never modify game files or check for updates.
 
 ## Command line
 
