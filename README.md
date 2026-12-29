@@ -89,7 +89,14 @@ Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `ca
 
 Scan saved folders and Steam, then choose **Use**. To switch, choose another folder or enter a path and
 choose **Check and use**. Each choice is checked before use. Unsaved folders work without registration.
-The selection lasts for this session. Scanning and switching leave settings and game files unchanged.
+Manual and Steam choices last for this session only. They leave any saved choice in place.
+
+If settings are missing, choose **Set up settings**. Setup never replaces an existing file.
+To save a checked folder, enter a unique name and choose **Register folder**.
+Choose **Use** beside a saved name to remember it across restarts. ChillMelon checks the folder again
+at startup. **Clear selection** forgets a saved choice or drops the current session-only choice.
+If settings cannot be read or saved, check the error and scan again after fixing the problem.
+These actions leave game files unchanged.
 
 Run `cargo test -p chillmelon-gui --locked` without a desktop.
 

@@ -1,7 +1,7 @@
 use crate::Status;
 use chillmelon_core::{
-  Configuration, ConfigurationStore, ConfigurationStoreError, Installation, SteamDiscovery,
-  discover_steam_installations, validate_game_directory,
+  Configuration, ConfigurationError, ConfigurationStore, ConfigurationStoreError, Installation,
+  SteamDiscovery, discover_steam_installations, validate_game_directory,
 };
 use iced::widget::{button, column, row, scrollable, text, text_input};
 use iced::{Element, Task};
@@ -34,6 +34,18 @@ impl Choice {
     }
   }
 
+  fn use_saved(self, store: &ConfigurationStore) -> Result<CheckedChoice, String> {
+    let id = self
+      .id
+      .as_deref()
+      .and_then(|id| id.parse().ok())
+      .ok_or("Invalid installation ID")?;
+    store
+      .select_at_path(id, &self.path)
+      .map_err(|e| format!("Cannot save selection: {e}"))?;
+    Ok(CheckedChoice(self))
+  }
+
   fn check(self) -> Result<CheckedChoice, String> {
     validate_game_directory(&self.path)
       .map_err(|e| format!("{} ({}): {e}", self.name, self.path.display()))?;
@@ -46,6 +58,9 @@ pub struct Results {
   choices: Vec<Choice>,
   issues: Vec<String>,
   invalid_unsaved: bool,
+  missing: bool,
+  unavailable: bool,
+  remembered: Option<String>,
 }
 
 impl Results {
@@ -77,6 +92,7 @@ fn scan(
   };
   match settings {
     Ok(config) => {
+      results.remembered = config.selected_installation().map(|id| id.to_string());
       for item in config.installations() {
         match Choice::saved(item).check() {
           Ok(CheckedChoice(valid)) => add(valid),
@@ -84,7 +100,14 @@ fn scan(
         }
       }
     }
-    Err(error) => results.issues.push(format!("Settings: {error}")),
+    Err(error) => {
+      results.missing = matches!(
+        error,
+        ConfigurationStoreError::Configuration(ConfigurationError::Missing { .. })
+      );
+      results.unavailable = true;
+      results.issues.push(format!("Settings: {error}"));
+    }
   }
   match steam {
     Ok(report) => {
@@ -102,12 +125,44 @@ fn scan(
   results
 }
 
+fn saved(store: &ConfigurationStore) -> Results {
+  scan(store.snapshot(), Ok(SteamDiscovery::default()))
+}
+
+pub fn restore() -> Task<Message> {
+  Task::perform(
+    async {
+      let settings = ConfigurationStore::for_current_user().and_then(|store| store.snapshot());
+      scan(settings, Ok(SteamDiscovery::default()))
+    },
+    |results| Message::Restored(0, results),
+  )
+}
+
+#[derive(Clone, Debug)]
+pub enum Change {
+  Setup,
+  Register(String, PathBuf),
+  Clear,
+}
+
+impl Change {
+  fn apply(self, store: &ConfigurationStore) -> Result<(), ConfigurationStoreError> {
+    match self {
+      Self::Setup => store.setup(),
+      Self::Register(name, path) => store.add_installation(&name, path).map(|_| ()),
+      Self::Clear => store.clear_selection(),
+    }
+  }
+}
+
 #[derive(Default)]
 pub struct State {
   pub status: Status,
   selected_installation_id: Option<String>,
   selected_path: Option<PathBuf>,
   manual: String,
+  name: String,
   results: Results,
   scanned: bool,
   generation: u64,
@@ -116,6 +171,10 @@ pub struct State {
 #[derive(Clone, Debug)]
 pub enum Message {
   Status(Status),
+  Name(String),
+  Save(Change),
+  Saved(u64, Result<Results, String>),
+  Restored(u64, Results),
   Clear,
   Refresh,
   Scanned(u64, Results),
@@ -153,7 +212,56 @@ impl State {
   pub fn update(&mut self, message: Message) -> Task<Message> {
     match message {
       Message::Status(status) => self.status = status,
+      Message::Name(name) => self.name = name,
+      Message::Restored(generation, _) | Message::Saved(generation, _)
+        if generation != self.generation =>
+      {
+        return Task::none();
+      }
+      Message::Restored(_, results) => {
+        if let Some(id) = &results.remembered
+          && let Some(choice) = results
+            .choices
+            .iter()
+            .find(|choice| choice.id.as_ref() == Some(id))
+        {
+          self.selected_installation_id = choice.id.clone();
+          self.selected_path = Some(choice.path.clone());
+        }
+        let unavailable = results.remembered.is_some() && self.selected_path.is_none();
+        let task = self.update(Message::Scanned(self.generation, results));
+        if unavailable {
+          self.status = Status::Error("Saved selection unavailable. Choose a folder again.".into());
+        }
+        return task;
+      }
+      Message::Save(change) => {
+        self.status = Status::Loading;
+        self.generation += 1;
+        let generation = self.generation;
+        let unsaved = self
+          .selected_path
+          .clone()
+          .filter(|_| self.selected_installation_id.is_none());
+        return Task::perform(
+          async move {
+            ConfigurationStore::for_current_user()
+              .and_then(|store| {
+                change.apply(&store)?;
+                Ok(saved(&store).recheck(unsaved))
+              })
+              .map_err(|error| format!("Cannot save settings: {error}"))
+          },
+          move |result| Message::Saved(generation, result),
+        );
+      }
+      Message::Saved(_, Ok(results)) => {
+        return self.update(Message::Scanned(self.generation, results));
+      }
+      Message::Saved(_, Err(error)) => self.status = Status::Error(error),
       Message::Clear => {
+        let persist = self.selected_installation_id.is_some()
+          || (self.selected_path.is_none() && self.results.remembered.is_some());
         self.generation += 1;
         self.status = if self.results.choices.is_empty() {
           Status::Empty
@@ -162,6 +270,9 @@ impl State {
         };
         self.selected_installation_id = None;
         self.selected_path = None;
+        if persist {
+          return self.update(Message::Save(Change::Clear));
+        }
       }
       Message::Edit(value) => self.manual = value,
       Message::Refresh => {
@@ -221,11 +332,22 @@ impl State {
         self.status = Status::Loading;
         self.generation += 1;
         let generation = self.generation;
-        return Task::perform(async move { choice.check() }, move |result| {
-          Message::Checked(generation, result)
-        });
+        return Task::perform(
+          async move {
+            if choice.id.is_some() {
+              let store = ConfigurationStore::for_current_user().map_err(|e| e.to_string())?;
+              choice.use_saved(&store)
+            } else {
+              choice.check()
+            }
+          },
+          move |result| Message::Checked(generation, result),
+        );
       }
       Message::Checked(_, Ok(CheckedChoice(choice))) => {
+        if choice.id.is_some() {
+          self.results.remembered = choice.id.clone();
+        }
         self.selected_installation_id = choice.id;
         self.selected_path = Some(choice.path);
         self.status = Status::Ready;
@@ -252,9 +374,35 @@ impl State {
     ]
     .spacing(12);
     if let Some(path) = &self.selected_path {
-      content = content
-        .push(text(format!("Selected: {}", path.display())))
-        .push(button("Clear selection").on_press_maybe(idle.then_some(Message::Clear)));
+      content = content.push(text(format!("Selected: {}", path.display())));
+    }
+    if self.selected_path.is_some() || self.results.remembered.is_some() {
+      let label = if self.selected_path.is_none() {
+        "Forget saved selection"
+      } else {
+        "Clear selection"
+      };
+      content = content.push(button(label).on_press_maybe(idle.then_some(Message::Clear)));
+    }
+    if self.results.missing {
+      content = content.push(
+        button("Set up settings").on_press_maybe(idle.then_some(Message::Save(Change::Setup))),
+      );
+    } else if self.scanned
+      && !self.results.unavailable
+      && self.selected_installation_id.is_none()
+      && let Some(path) = &self.selected_path
+    {
+      content = content.push(
+        row![
+          text_input("Installation name", &self.name).on_input(Message::Name),
+          button("Register folder").on_press_maybe(
+            (idle && !self.name.trim().is_empty())
+              .then(|| Message::Save(Change::Register(self.name.clone(), path.clone())))
+          )
+        ]
+        .spacing(8),
+      );
     }
     content = content
       .push(
@@ -361,6 +509,8 @@ mod tests {
     assert_eq!(app.installations.selected_installation_id(), Some(id));
     let _ = app.update(crate::Message::Installations(Message::Clear));
     let mut state = app.installations;
+    assert_eq!(state.status, Status::Loading);
+    let _ = state.update(Message::Saved(state.generation, Ok(state.results.clone())));
     assert_eq!(state.results.choices.len(), 2);
     assert_eq!(state.status, Status::Ready);
     assert_eq!(state.selected_installation_id(), None);
@@ -417,6 +567,76 @@ mod tests {
     assert_eq!(state.selected_installation_path(), None);
     assert_eq!(fs::read_to_string(file).unwrap(), yaml);
     assert!(!settings.join("config.lock").exists());
+    fs::remove_dir_all(home).unwrap();
+  }
+
+  #[test]
+  fn settings_survive_restart_and_reject_conflicts_and_bad_paths() {
+    let home = std::env::temp_dir().join(format!(
+      "gui-settings-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+    ));
+    let store = ConfigurationStore::from_home(&home);
+    fs::create_dir(&home).unwrap();
+    assert!(saved(&store).missing);
+    Change::Setup.apply(&store).unwrap();
+    let file = home.join(".chillmelon/config.yaml");
+    let a = home.join("A");
+    let b = home.join("B");
+    for path in [&a, &b] {
+      fs::create_dir_all(path.join("ChilloutVR_Data")).unwrap();
+      fs::write(path.join("ChilloutVR.exe"), []).unwrap();
+    }
+    let register =
+      |name: &str, path: &Path| Change::Register(name.into(), path.into()).apply(&store);
+    register("Main", &a).unwrap();
+    assert!(Change::Setup.apply(&store).is_err());
+    assert!(register(" main ", &b).is_err());
+    assert!(register("Duplicate", &a).is_err());
+    assert!(register("Missing", &home.join("missing")).is_err());
+    register("Other", &b).unwrap();
+    assert!(saved(&store).remembered.is_none());
+    for choice in saved(&store).choices {
+      choice.clone().use_saved(&store).unwrap();
+      let mut state = State::default();
+      let _ = state.update(Message::Restored(0, saved(&store)));
+      assert_eq!(state.selected_path, Some(choice.path));
+    }
+    let stale = saved(&store).choices[1].clone();
+    let mut changed = stale.clone();
+    changed.path = a.clone();
+    assert!(changed.use_saved(&store).is_err());
+    let lock = home.join(".chillmelon/config.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let mut state = State::default();
+    let _ = state.update(Message::Checked(0, stale.clone().use_saved(&store)));
+    assert!(matches!(state.status, Status::Error(_)));
+    assert!(state.selected_path.is_none());
+    fs::remove_dir(&lock).unwrap();
+    assert_eq!(saved(&store).remembered, stale.id);
+
+    fs::remove_file(b.join("ChilloutVR.exe")).unwrap();
+    let mut state = State::default();
+    let _ = state.update(Message::Restored(0, saved(&store)));
+    assert!(state.selected_path.is_none());
+    assert!(!state.results.issues.is_empty());
+    assert!(matches!(state.status, Status::Error(_)));
+    Change::Clear.apply(&store).unwrap();
+    assert!(store.snapshot().unwrap().selected_installation().is_none());
+    fs::write(&file, "version: bad").unwrap();
+    assert!(saved(&store).unavailable);
+    assert!(Change::Setup.apply(&store).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "version: bad");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(saved(&store).unavailable);
+    assert!(Change::Clear.apply(&store).is_err());
+    assert!(stale.use_saved(&store).is_err());
     fs::remove_dir_all(home).unwrap();
   }
 

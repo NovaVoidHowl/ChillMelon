@@ -77,9 +77,15 @@ impl App {
       },
       Message::ThemeLoaded,
     );
+    let mut app = Self::default();
+    app.installations.status = Status::Loading;
     (
-      Self::default(),
-      Task::batch([load, iced::system::theme().map(Message::InitialMode)]),
+      app,
+      Task::batch([
+        load,
+        installations::restore().map(Message::Installations),
+        iced::system::theme().map(Message::InitialMode),
+      ]),
     )
   }
 
