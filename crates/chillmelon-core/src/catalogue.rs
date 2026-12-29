@@ -357,6 +357,61 @@ struct CachedCataloguePayload {
   response: String,
 }
 
+/// Check a CLI or GUI refresh destination against game markers and all saved
+/// installations, including missing ones. Pass None only when settings are absent.
+/// This does not protect against concurrent replacement of a trusted path.
+pub fn validate_cache_directory(
+  directory: &Path,
+  config: Option<&crate::Configuration>,
+) -> Result<(), &'static str> {
+  use crate::{GameDirectoryError, validate_game_directory};
+  const INVALID: &str = "Choose a resolvable cache path outside the game.";
+  let cache = resolve_directory(directory).ok_or(INVALID)?;
+  if cache.ancestors().any(|dir| {
+    matches!(
+      validate_game_directory(dir),
+      Ok(()) | Err(GameDirectoryError::Io { .. })
+    )
+  }) {
+    return Err(INVALID);
+  }
+  if let Some(config) = config {
+    for installation in config.installations() {
+      let game = resolve_directory(installation.path()).ok_or(INVALID)?;
+      if cache.starts_with(&game) {
+        return Err(INVALID);
+      }
+      // Missing Windows components have no canonical casing yet.
+      #[cfg(windows)]
+      if Path::new(&cache.to_str().ok_or(INVALID)?.to_lowercase())
+        .starts_with(game.to_str().ok_or(INVALID)?.to_lowercase())
+      {
+        return Err(INVALID);
+      }
+    }
+  }
+  Ok(())
+}
+
+fn resolve_directory(directory: &Path) -> Option<PathBuf> {
+  let path = std::path::absolute(directory).ok()?;
+  for parent in path.ancestors() {
+    // Only append missing names, never an unresolved .. or a dangling link.
+    match parent.symlink_metadata() {
+      Err(err) if err.kind() == io::ErrorKind::NotFound && parent.file_name().is_some() => continue,
+      Err(_) => return None,
+      Ok(_) => {
+        let root = parent.canonicalize().ok()?;
+        if !root.is_dir() {
+          return None;
+        }
+        return Some(root.join(path.strip_prefix(parent).ok()?));
+      }
+    }
+  }
+  None
+}
+
 /// Refresh the catalogue and its independent flag list using HTTPS.
 pub fn refresh_catalogue(cache_path: impl AsRef<Path>) -> CatalogueRefreshOutcome {
   refresh_catalogue_with_fetcher_at(cache_path, SystemTime::now(), fetch_https_body)
