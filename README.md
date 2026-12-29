@@ -79,9 +79,12 @@ Older files without this field use **System**. If saving fails, the choice still
 
 ### Catalogue
 
-Choose **Read local cache** to browse without selecting a game. Search by name, alias or ID, then select a mod to
-see its versions and approval statuses. The shared cache is stale. The screen shows the last successful refresh
-in Unix seconds. Flags remain unknown. This screen never fetches data, writes files or installs mods.
+Choose **Read local cache** to browse offline. Cached data is stale and flags are unknown.
+Choose **Refresh** to fetch the catalogue and flags in the background. Only refresh writes to the shared cache.
+Use a dedicated cache folder outside game folders. If refresh fails, browse the last valid cache or see why
+the catalogue is unavailable. The screen shows the last successful refresh in Unix seconds.
+Flag errors appear separately. Search by name, alias or ID and select a mod for versions and approval statuses.
+No game selection is needed. This screen never installs or updates mods or writes to game folders.
 
 Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `cargo run -p chillmelon-gui --locked`.
 

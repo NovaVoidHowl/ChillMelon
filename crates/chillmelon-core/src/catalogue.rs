@@ -357,6 +357,34 @@ struct CachedCataloguePayload {
   response: String,
 }
 
+/// Reject unresolved cache destinations and paths inside a game before refresh.
+pub fn unsafe_cache_directory(directory: &Path) -> bool {
+  use crate::{GameDirectoryError, validate_game_directory};
+  let Ok(path) = std::path::absolute(directory) else {
+    return true;
+  };
+  for parent in path.ancestors() {
+    // Strip only missing names. Never skip an unresolved .. or a dangling link.
+    match parent.symlink_metadata() {
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent.file_name().is_some() => {
+        continue;
+      }
+      Err(_) => return true,
+      Ok(_) => {}
+    }
+    let Ok(root) = parent.canonicalize() else {
+      return true;
+    };
+    return root.ancestors().any(|dir| {
+      matches!(
+        validate_game_directory(dir),
+        Ok(()) | Err(GameDirectoryError::Io { .. })
+      )
+    });
+  }
+  true
+}
+
 /// Refresh the catalogue and its independent flag list using HTTPS.
 pub fn refresh_catalogue(cache_path: impl AsRef<Path>) -> CatalogueRefreshOutcome {
   refresh_catalogue_with_fetcher_at(cache_path, SystemTime::now(), fetch_https_body)

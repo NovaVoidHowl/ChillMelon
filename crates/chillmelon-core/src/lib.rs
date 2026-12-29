@@ -22,7 +22,7 @@ pub use catalogue::{
   CatalogueRefreshOutcome, CatalogueRefreshState, CatalogueSnapshot, CatalogueVersion,
   FlagListRefreshError, FlagListRefreshState, MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL,
   RemoteFetchError, parse_mod_catalogue, read_catalogue_cache, refresh_catalogue,
-  refresh_catalogue_with_fetcher_at,
+  refresh_catalogue_with_fetcher_at, unsafe_cache_directory,
 };
 pub use configuration::{
   Configuration, ConfigurationError, Installation, ThemeChoice, load_configuration,

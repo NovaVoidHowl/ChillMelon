@@ -1,6 +1,6 @@
 use chillmelon_core::{
   ApprovalStatus, CatalogueRefreshOutcome, CatalogueRefreshState, CatalogueSnapshot,
-  FlagListRefreshState, read_catalogue_cache, refresh_catalogue,
+  FlagListRefreshState, read_catalogue_cache, refresh_catalogue, unsafe_cache_directory,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -131,33 +131,6 @@ fn run(directory: &Path, refresh: bool, json_mode: bool) -> ExitCode {
       .map_err(|err| err.to_string())
   };
   display(std::io::stdout().lock(), result, json_mode, refresh)
-}
-
-fn unsafe_cache_directory(directory: &Path) -> bool {
-  use chillmelon_core::{GameDirectoryError, validate_game_directory};
-  let Ok(path) = std::path::absolute(directory) else {
-    return true;
-  };
-  for parent in path.ancestors() {
-    // Strip only missing names. Never skip an unresolved .. or a dangling link.
-    match parent.symlink_metadata() {
-      Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent.file_name().is_some() => {
-        continue;
-      }
-      Err(_) => return true,
-      Ok(_) => {}
-    }
-    let Ok(root) = parent.canonicalize() else {
-      return true;
-    };
-    return root.ancestors().any(|dir| {
-      matches!(
-        validate_game_directory(dir),
-        Ok(()) | Err(GameDirectoryError::Io { .. })
-      )
-    });
-  }
-  true
 }
 
 fn lookup(directory: &Path, text: &str, details: bool, json_mode: bool) -> ExitCode {
