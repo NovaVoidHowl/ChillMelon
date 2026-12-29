@@ -73,7 +73,7 @@ pub struct Results {
 impl Results {
   fn reload(store: &ConfigurationStore, cached: SteamScan) -> Self {
     let mut steam = SteamDiscovery::default();
-    let mut issues = Vec::new();
+    let mut issues = cached.issues;
     for path in cached.paths {
       match Choice::unsaved(path).check() {
         Ok(CheckedChoice(valid)) => steam.installations.push(valid.path),
@@ -81,8 +81,7 @@ impl Results {
       }
     }
     let mut results = scan(store.snapshot(), Ok(steam));
-    results.steam.issues = cached.issues;
-    results.issues.extend(issues);
+    results.steam.issues = issues;
     results
   }
 
@@ -663,9 +662,22 @@ mod tests {
     assert_eq!(results.choices[1].path, other);
     assert!(results.choices[0].id.is_some());
     fs::remove_file(other.join("ChilloutVR.exe")).unwrap();
-    let checked = Results::reload(&store, results.steam);
-    assert_eq!(checked.choices.len(), 1);
-    assert!(checked.issues.iter().any(|issue| issue.contains("Other")));
+    for _ in 0..2 {
+      let saved = results.choices[0].clone();
+      saved.clone().use_saved(&store).unwrap();
+      Change::Clear(saved.id.unwrap()).apply(&store).unwrap();
+      results = Results::reload(&store, results.steam);
+      assert_eq!(results.steam.issues.len(), 2);
+      assert!(results.steam.issues[0].contains("bad-steam"));
+      assert!(results.steam.issues[1].contains("Other"));
+      assert!(results.issues.is_empty());
+      assert_eq!(results.choices.len(), 1);
+      assert!(results.choices[0].id.is_some());
+      assert!(!results.steam.paths.contains(&other));
+    }
+    results = scan(store.snapshot(), Ok(SteamDiscovery::default()));
+    assert!(results.steam.issues.is_empty());
+    assert!(results.issues.is_empty());
 
     fs::remove_dir_all(home).unwrap();
   }
