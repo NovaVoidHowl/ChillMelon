@@ -70,6 +70,12 @@ the current direction and remaining open questions; they are not user or install
 
 ## Desktop GUI
 
+### Catalogue
+
+Choose **Read local cache** to browse without selecting a game. Search by name, alias or ID, then select a mod to
+see its versions and approval statuses. The shared cache is stale. The screen shows the last successful refresh
+in Unix seconds. Flags remain unknown. This screen never fetches data, writes files or installs mods.
+
 Build with `cargo build -p chillmelon-gui --locked`. Run from a desktop with `cargo run -p chillmelon-gui --locked`.
 
 ### Installations
