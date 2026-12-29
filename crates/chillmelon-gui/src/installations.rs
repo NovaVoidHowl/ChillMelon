@@ -54,9 +54,15 @@ impl Choice {
 }
 
 #[derive(Clone, Debug, Default)]
+struct SteamScan {
+  paths: Vec<PathBuf>,
+  issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Results {
   choices: Vec<Choice>,
-  steam_paths: Vec<PathBuf>,
+  steam: SteamScan,
   issues: Vec<String>,
   invalid_unsaved: bool,
   missing: bool,
@@ -65,18 +71,29 @@ pub struct Results {
 }
 
 impl Results {
-  fn reload(store: &ConfigurationStore, paths: Vec<PathBuf>) -> Self {
+  fn reload(store: &ConfigurationStore, cached: SteamScan) -> Self {
     let mut steam = SteamDiscovery::default();
     let mut issues = Vec::new();
-    for path in paths {
+    for path in cached.paths {
       match Choice::unsaved(path).check() {
         Ok(CheckedChoice(valid)) => steam.installations.push(valid.path),
         Err(error) => issues.push(error),
       }
     }
     let mut results = scan(store.snapshot(), Ok(steam));
+    results.steam.issues = cached.issues;
     results.issues.extend(issues);
     results
+  }
+
+  fn status(&self) -> Status {
+    if !self.choices.is_empty() {
+      Status::Ready
+    } else if self.issues.is_empty() && self.steam.issues.is_empty() {
+      Status::Empty
+    } else {
+      Status::Error("No usable installations found. Check the issues below.".into())
+    }
   }
 
   fn recheck(mut self, unsaved: Option<PathBuf>) -> Self {
@@ -131,15 +148,17 @@ fn scan(
   }
   match steam {
     Ok(report) => {
-      results.steam_paths = report.installations;
-      for path in &results.steam_paths {
+      results.steam.paths = report.installations;
+      for path in &results.steam.paths {
         add(Choice::unsaved(path.clone()), false);
       }
       results
+        .steam
         .issues
         .extend(report.issues.iter().map(ToString::to_string));
     }
     Err(error) => results
+      .steam
       .issues
       .push(format!("Steam discovery failed: {error}")),
   }
@@ -258,7 +277,7 @@ impl State {
         return task;
       }
       Message::Save(change) => {
-        let paths = self.results.steam_paths.clone();
+        let steam = self.results.steam.clone();
         self.status = Status::Loading;
         self.generation += 1;
         let generation = self.generation;
@@ -271,7 +290,7 @@ impl State {
             ConfigurationStore::for_current_user()
               .and_then(|store| {
                 change.apply(&store)?;
-                Ok(Results::reload(&store, paths).recheck(unsaved))
+                Ok(Results::reload(&store, steam).recheck(unsaved))
               })
               .map_err(|error| format!("Cannot save settings: {error}"))
           },
@@ -286,11 +305,7 @@ impl State {
         let persist = self.selected_installation_id.is_some()
           || (self.selected_path.is_none() && self.results.remembered.is_some());
         self.generation += 1;
-        self.status = if self.results.choices.is_empty() {
-          Status::Empty
-        } else {
-          Status::Ready
-        };
+        self.status = self.results.status();
         self.selected_installation_id = None;
         self.selected_path = None;
         if persist {
@@ -326,12 +341,10 @@ impl State {
       }
       Message::Scanned(_, results) => {
         self.scanned = true;
-        self.status = if !results.choices.is_empty() || self.selected_path.is_some() {
+        self.status = if self.selected_path.is_some() {
           Status::Ready
-        } else if results.issues.is_empty() {
-          Status::Empty
         } else {
-          Status::Error("No usable installations found. Check the issues below.".into())
+          results.status()
         };
         if results.invalid_unsaved {
           self.selected_path = None;
@@ -455,7 +468,7 @@ impl State {
         .spacing(8),
       );
     }
-    for issue in &self.results.issues {
+    for issue in self.results.issues.iter().chain(&self.results.steam.issues) {
       content = content.push(text(issue));
     }
     scrollable(content).into()
@@ -479,7 +492,7 @@ mod tests {
     let settings = home.join(".chillmelon");
     let missing = scan(store.snapshot(), Err("offline".into()));
     assert!(missing.issues[0].contains("Settings"));
-    assert!(missing.issues[1].contains("offline"));
+    assert!(missing.steam.issues[0].contains("offline"));
     assert!(!settings.exists());
 
     let game = home.join("Game");
@@ -500,13 +513,13 @@ mod tests {
     fs::write(&file, &yaml).unwrap();
     let partial = scan(store.snapshot(), Err("offline".into()));
     assert_eq!(partial.choices.len(), 1);
-    assert!(partial.issues.iter().any(|s| s.contains("offline")));
+    assert!(partial.steam.issues.iter().any(|s| s.contains("offline")));
     let mut steam = chillmelon_core::discover_steam_installations_from(&[home.join("bad-steam")]);
     steam.installations = vec![game.clone(), other.clone()];
     let result = scan(store.snapshot(), Ok(steam));
     assert_eq!(result.choices.len(), 2);
     assert!(result.issues.iter().any(|s| s.contains("Broken")));
-    assert!(result.issues.iter().any(|s| s.contains("bad-steam")));
+    assert!(result.steam.issues.iter().any(|s| s.contains("bad-steam")));
     let mut state = State::default();
     assert_eq!(state.update(Message::Refresh).units(), 1);
     assert_eq!(state.status, Status::Loading);
@@ -568,7 +581,7 @@ mod tests {
     let stale_check = state.generation;
     let _ = state.update(Message::Clear);
     let _ = state.update(Message::Checked(stale_check, saved.clone().check()));
-    assert_eq!(state.status, Status::Empty);
+    assert!(matches!(state.status, Status::Error(_)));
     assert_eq!(state.selected_installation_id(), None);
     assert_eq!(state.selected_installation_path(), None);
     let _ = state.update(Message::Check(saved.clone()));
@@ -594,6 +607,30 @@ mod tests {
   }
 
   #[test]
+  fn setup_keeps_steam_failure_until_a_clean_scan() {
+    let home = std::env::temp_dir().join(format!("gui-offline-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    let store = ConfigurationStore::from_home(&home);
+    let failed = scan(store.snapshot(), Err("offline".into()));
+    Change::Setup.apply(&store).unwrap();
+    let results = Results::reload(&store, failed.steam);
+    let mut state = State::default();
+    let _ = state.update(Message::Saved(state.generation, Ok(results)));
+    assert!(matches!(state.status, Status::Error(_)));
+    assert!(state.results.issues.is_empty());
+    assert_eq!(
+      state.results.steam.issues,
+      ["Steam discovery failed: offline"]
+    );
+    let _ = state.update(Message::Clear);
+    assert!(matches!(state.status, Status::Error(_)));
+    let _ = state.update(Message::Scanned(state.generation, saved(&store)));
+    assert_eq!(state.status, Status::Empty);
+    assert!(state.results.steam.issues.is_empty());
+    fs::remove_dir_all(home).unwrap();
+  }
+
+  #[test]
   fn saves_recheck_steam_choices() {
     let home = std::env::temp_dir().join(format!("gui-steam-{}", std::process::id()));
     let store = ConfigurationStore::from_home(&home);
@@ -603,7 +640,7 @@ mod tests {
       fs::create_dir_all(path.join("ChilloutVR_Data")).unwrap();
       fs::write(path.join("ChilloutVR.exe"), []).unwrap();
     }
-    let mut steam = SteamDiscovery::default();
+    let mut steam = chillmelon_core::discover_steam_installations_from(&[home.join("bad-steam")]);
     steam.installations.extend([game.clone(), other.clone()]);
     let mut results = scan(store.snapshot(), Ok(steam));
     for change in [
@@ -612,15 +649,18 @@ mod tests {
       Change::Clear,
     ] {
       change.apply(&store).unwrap();
-      results = Results::reload(&store, results.steam_paths);
+      results = Results::reload(&store, results.steam);
+      assert!(results.issues.is_empty());
+      assert_eq!(results.steam.issues.len(), 1);
+      assert!(results.steam.issues[0].contains("bad-steam"));
       assert_eq!(results.choices.len(), 2);
       assert_eq!(results.choices[1].path, other);
     }
     assert!(results.choices[0].id.is_some());
     fs::remove_file(other.join("ChilloutVR.exe")).unwrap();
-    let checked = Results::reload(&store, results.steam_paths);
+    let checked = Results::reload(&store, results.steam);
     assert_eq!(checked.choices.len(), 1);
-    assert!(!checked.issues.is_empty());
+    assert!(checked.issues.iter().any(|issue| issue.contains("Other")));
 
     fs::remove_dir_all(home).unwrap();
   }
