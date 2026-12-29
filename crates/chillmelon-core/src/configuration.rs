@@ -9,15 +9,30 @@ use icu_casemap::CaseMapper;
 use serde::Deserialize;
 use uuid::Uuid;
 
+/// Desktop appearance preference shared by configuration readers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+  #[default]
+  System,
+  Light,
+  Dark,
+}
+
 /// A validated configuration read from a version 1 YAML file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
+  pub(crate) theme: ThemeChoice,
   catalogue_cache_directory: Option<PathBuf>,
   pub(crate) installations: Vec<Installation>,
   pub(crate) selected_installation: Option<Uuid>,
 }
 
 impl Configuration {
+  pub fn theme(&self) -> ThemeChoice {
+    self.theme
+  }
+
   pub fn catalogue_cache_directory(&self) -> Option<&Path> {
     self.catalogue_cache_directory.as_deref()
   }
@@ -143,6 +158,8 @@ struct Version {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfiguration {
+  #[serde(default)]
+  theme: ThemeChoice,
   catalogue_cache_directory: Option<PathBuf>,
   version: u64,
   installations: Vec<RawInstallation>,
@@ -268,6 +285,7 @@ fn validate(path: &Path, raw: RawConfiguration) -> Result<Configuration, Configu
     return Err(invalid("catalogue_cache_directory must be absolute".into()));
   }
   Ok(Configuration {
+    theme: raw.theme,
     catalogue_cache_directory: raw.catalogue_cache_directory,
     installations,
     selected_installation,

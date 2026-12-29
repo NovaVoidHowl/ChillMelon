@@ -24,7 +24,9 @@ pub use catalogue::{
   RemoteFetchError, parse_mod_catalogue, read_catalogue_cache, refresh_catalogue,
   refresh_catalogue_with_fetcher_at,
 };
-pub use configuration::{Configuration, ConfigurationError, Installation, load_configuration};
+pub use configuration::{
+  Configuration, ConfigurationError, Installation, ThemeChoice, load_configuration,
+};
 pub use configuration_store::{ConfigurationStore, ConfigurationStoreError};
 pub use installed_mods::{
   CatalogueMatch, InstalledDllLocation, InstalledModConflict, InstalledModDiscoveryReport,

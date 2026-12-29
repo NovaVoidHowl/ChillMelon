@@ -70,10 +70,12 @@ the current direction and remaining open questions; they are not user or install
 
 ## Desktop GUI
 
-The **Theme** picker appears on every screen. Each launch starts in **System**, which follows the desktop theme
-at startup and as it changes. If the desktop reports no preference at startup, Iced uses **Light**. On Linux,
-Iced uses the desktop settings portal. Choose **Light** or **Dark** to override the desktop immediately.
-Choose **System** to follow it again. The choice lasts until you close the app.
+The **Theme** picker appears on every screen. **System** follows the desktop at startup and as it changes.
+An unknown desktop theme uses **Dark**. On Linux, Iced uses the desktop settings portal.
+Choose **Light** or **Dark** to override the desktop. Choose **System** to follow its latest setting again.
+
+After setup, ChillMelon saves your choice in the YAML `theme` field (`system`, `light` or `dark`).
+Older files without this field use **System**. If saving fails, the choice still applies for this session.
 
 ### Catalogue
 
