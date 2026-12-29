@@ -82,7 +82,8 @@ Older files without this field use **System**. If saving fails, the choice still
 Choose **Read local cache** to browse offline. Cached data is stale and flags are unknown.
 Choose **Refresh** to fetch the catalogue and flags in the background. Only refresh writes to the shared cache.
 On first refresh, browse the local cache while both requests run. If the disk cache becomes unavailable,
-a failed refresh keeps the displayed catalogue, marks it stale and clears old flags.
+a failed catalogue request keeps the displayed catalogue and marks it stale. Fresh flags still replace
+old markers. If flags fail to load or cannot be requested, the GUI clears old markers.
 Use a dedicated cache folder outside game folders. If refresh fails, browse the last valid cache or see why
 the catalogue is unavailable. The screen shows the last successful refresh in Unix seconds.
 Flag errors appear separately. Search by name, alias or ID and select a mod for versions and approval statuses.

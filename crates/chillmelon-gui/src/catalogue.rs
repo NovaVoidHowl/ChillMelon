@@ -18,6 +18,23 @@ pub struct LoadedCatalogue {
   flags: BTreeMap<i64, i32>,
 }
 
+#[derive(Clone, Debug)]
+pub struct RefreshFailure {
+  error: String,
+  flags: BTreeMap<i64, i32>,
+  flag_status: String,
+}
+
+impl From<String> for RefreshFailure {
+  fn from(error: String) -> Self {
+    Self {
+      error,
+      flags: BTreeMap::new(),
+      flag_status: "Flags unknown".to_owned(),
+    }
+  }
+}
+
 #[derive(Default)]
 pub struct State {
   pub status: Status,
@@ -32,7 +49,7 @@ pub enum Message {
   Read,
   Refresh,
   Cached(Option<LoadedCatalogue>),
-  RefreshFailed(String),
+  RefreshFailed(RefreshFailure),
   Loaded(Result<LoadedCatalogue, String>),
   Search(String),
   Select(usize),
@@ -54,7 +71,7 @@ fn directory(store: &ConfigurationStore, writing: bool) -> Result<PathBuf, Strin
 fn refresh(
   store: &ConfigurationStore,
   fetch: impl FnOnce(&Path) -> CatalogueRefreshOutcome,
-) -> Result<LoadedCatalogue, String> {
+) -> Result<LoadedCatalogue, RefreshFailure> {
   let dir = directory(store, true)?;
   let result = fetch(&dir.join("catalogue.json"));
   let (flags, flag_status) = match result.flags {
@@ -76,11 +93,15 @@ fn refresh(
       refresh_error,
       cache_error,
     } => {
-      let mut message = format!("Catalogue unavailable: {refresh_error}");
+      let mut message = format!("Catalogue refresh failed: {refresh_error}");
       if let Some(error) = cache_error {
         message.push_str(&format!(" · {error}"));
       }
-      return Err(format!("{message} · {flag_status}"));
+      return Err(RefreshFailure {
+        error: message,
+        flags,
+        flag_status,
+      });
     }
   };
   Ok(LoadedCatalogue {
@@ -201,12 +222,14 @@ impl State {
           Message::Loaded,
         );
       }
-      Message::RefreshFailed(error) => {
+      Message::RefreshFailed(failure) => {
         if let Some(data) = &mut self.loaded {
-          data.flags.clear();
-          data.summary = summary(&data.snapshot, "Stale catalogue", "Flags unknown");
+          data.flags = failure.flags;
+          data.summary = summary(&data.snapshot, "Stale catalogue", &failure.flag_status);
+          self.status = Status::Error(failure.error);
+        } else {
+          self.status = Status::Error(format!("{} · {}", failure.error, failure.flag_status));
         }
-        self.status = Status::Error(error);
       }
       Message::Loaded(result) => {
         self.selected = None;
@@ -329,12 +352,21 @@ mod tests {
       })
     };
     let mut state = State::default();
-    let _ = state.update(Message::Loaded(run(1, false, false)), None);
+    let _ = state.update(
+      Message::RefreshFailed(run(1, false, false).unwrap_err()),
+      None,
+    );
     assert!(
-      matches!(&state.status, Status::Error(e) if e.contains("unavailable") && e.contains("Flags unavailable"))
+      matches!(&state.status, Status::Error(e) if e.contains("offline") && e.contains("Flags unavailable"))
     );
     assert!(state.loaded.is_none());
-    let _ = state.update(Message::Loaded(run(123, true, false)), None);
+    let _ = state.update(
+      Message::RefreshFailed(run(2, false, true).unwrap_err()),
+      None,
+    );
+    assert!(state.loaded.is_none());
+    assert!(matches!(&state.status, Status::Error(e) if e.contains("Flags fresh")));
+    let _ = state.update(Message::Loaded(Ok(run(123, true, false).unwrap())), None);
     assert_eq!(state.status, Status::Ready);
     let data = state.loaded.as_ref().unwrap();
     assert!(data.summary.contains("Fresh"));
@@ -345,7 +377,7 @@ mod tests {
     assert_eq!(state.update(Message::Read, None).units(), 0);
     assert!(state.results().next().is_some());
     let _ = state.view(None);
-    let _ = state.update(Message::Loaded(run(456, false, true)), None);
+    let _ = state.update(Message::Loaded(Ok(run(456, false, true).unwrap())), None);
     let data = state.loaded.as_ref().unwrap();
     assert!(data.summary.contains("Stale"));
     assert!(data.summary.contains("offline"));
@@ -368,9 +400,31 @@ mod tests {
     assert_eq!(first.status, Status::Loading);
     assert!(first.results().any(|(_, item)| item.id == 42));
     let _ = first.view(None);
-    let _ = state.update(Message::Loaded(run(789, true, true)), None);
+    let _ = state.update(Message::Loaded(Ok(run(789, true, true).unwrap())), None);
     assert_eq!(state.loaded.as_ref().unwrap().flags[&42], 7);
     fs::remove_file(store.catalogue_directory(None).join("catalogue.json")).unwrap();
+    state.loaded.as_mut().unwrap().flags.insert(42, 99);
+    let _ = state.update(
+      Message::RefreshFailed(run(800, false, true).unwrap_err()),
+      None,
+    );
+    let data = state.loaded.as_ref().unwrap();
+    assert_eq!(data.flags[&42], 7);
+    assert!(data.summary.contains("Stale") && data.summary.contains("789"));
+    assert!(data.summary.contains("Flags fresh"));
+    assert!(
+      matches!(&state.status, Status::Error(e) if e.contains("offline") && !e.contains("Flags"))
+    );
+    let mut absent = State {
+      loaded: state.loaded.clone(),
+      ..State::default()
+    };
+    let _ = absent.update(
+      Message::RefreshFailed(String::from("settings").into()),
+      None,
+    );
+    let data = absent.loaded.unwrap();
+    assert!(data.flags.is_empty() && data.summary.contains("Flags unknown"));
     let _ = state.update(Message::Refresh, None);
     let _ = state.update(
       Message::RefreshFailed(run(900, false, false).unwrap_err()),
@@ -380,6 +434,8 @@ mod tests {
     let data = state.loaded.as_ref().unwrap();
     assert!(data.summary.contains("Stale") && data.summary.contains("789"));
     assert!(data.flags.is_empty());
+    assert!(data.summary.contains("Flags unavailable"));
+    assert!(!data.summary.contains("Flags unknown"));
     assert!(state.results().any(|(_, item)| item.id == 42));
     fs::remove_dir_all(home).unwrap();
   }
