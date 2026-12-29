@@ -80,6 +80,13 @@ The selection lasts for this session. Scanning and switching leave settings and 
 
 Run `cargo test -p chillmelon-gui --locked` without a desktop.
 
+### Installed Mods
+
+Select an installation, open **Installed Mods** and choose **Scan**. The scan reads active, Broken and Retired
+folders under Mods and Plugins. It lists each DLL, its reported details, conflicts and scan issues.
+Catalogue matches use the shared offline cache. Cached data is stale. If unavailable, identification is limited
+to local metadata. Scans never modify game files or check for updates.
+
 ## Command line
 
 Build with `cargo build --locked -p chillmelon-cli`. Run the resulting binary as

@@ -125,6 +125,16 @@ pub enum Message {
 }
 
 impl Message {
+  #[cfg(test)]
+  pub(super) fn checked_for_test(id: &str) -> Self {
+    let choice = Choice {
+      id: Some(id.into()),
+      name: id.into(),
+      path: id.into(),
+    };
+    Self::Checked(0, Ok(CheckedChoice(choice)))
+  }
+
   /// Build a selection from the installation the user clicked.
   pub fn select(installation: &Installation) -> Self {
     Self::Check(Choice::saved(installation))
