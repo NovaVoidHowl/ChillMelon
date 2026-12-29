@@ -726,7 +726,10 @@ mod tests {
     );
     let _ = state.update(Message::Scanned(0, saved(&store)));
     assert_eq!(state.selected_installation_id, Some(second.to_string()));
-    assert_eq!(state.selected_path, Some(home.join("Second")));
+    assert_eq!(
+      state.selected_path,
+      Some(home.join("Second").canonicalize().unwrap())
+    );
     let mut manual = State::default();
     let path = home.join("First");
     let _ = manual.update(Message::Checked(0, Choice::unsaved(path.clone()).check()));
