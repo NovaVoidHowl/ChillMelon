@@ -1,5 +1,6 @@
 mod common;
 
+use chillmelon_core::ConfigurationStore;
 use common::snapshot;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
@@ -46,7 +47,7 @@ fn saved_selection_never_replaces_an_explicit_target() {
   let before = snapshot(&game);
   let other = snapshot(&selected);
   let config = home.join(".chillmelon/config.yaml");
-  fs::create_dir(config.parent().unwrap()).unwrap();
+  ConfigurationStore::from_home(home).setup().unwrap();
   let source = json!({
     "version": 1,
     "installations": [

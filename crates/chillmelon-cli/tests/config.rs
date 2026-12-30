@@ -126,8 +126,10 @@ fn lock_errors_are_read_failures_for_all_config_commands() {
   let home = tempdir().unwrap();
   let root = home.path();
   let dir = root.join(".chillmelon");
-  fs::create_dir_all(dir.join("config.lock")).unwrap();
-  fs::write(dir.join("config.yaml"), "version: 1\ninstallations: []\n").unwrap();
+  ConfigurationStore::from_home(root).setup().unwrap();
+  let lock = dir.join("config.lock");
+  fs::remove_file(&lock).unwrap();
+  fs::create_dir(lock).unwrap();
   for args in [
     &["config", "setup"][..],
     &["installation", "add", "Test", "."],
@@ -169,7 +171,7 @@ fn invalid_utf8_is_rejected_without_replacing_the_configuration() {
   let home = tempdir().unwrap();
   let root = home.path();
   let file = root.join(".chillmelon/config.yaml");
-  fs::create_dir(file.parent().unwrap()).unwrap();
+  ConfigurationStore::from_home(root).setup().unwrap();
   fs::write(&file, [0xff]).unwrap();
   for args in [
     &["installation", "list"][..],

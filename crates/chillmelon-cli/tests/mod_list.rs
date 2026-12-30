@@ -1,5 +1,6 @@
 mod common;
 
+use chillmelon_core::ConfigurationStore;
 use common::snapshot;
 use serde_json::Value;
 use std::fs;
@@ -180,7 +181,7 @@ fn explicit_names_use_the_same_scan_as_paths() {
   let named = ["--installation", "Main"];
   assert_eq!(query(&named, 2)["error"]["code"], "configuration_missing");
   let config = home.join(".chillmelon/config.yaml");
-  fs::create_dir_all(config.parent().unwrap()).unwrap();
+  ConfigurationStore::from_home(home).setup().unwrap();
   fs::write(&config, "version: 999").unwrap();
   assert_eq!(query(&named, 2)["error"]["code"], "invalid_configuration");
   let first = home.join("--installation");

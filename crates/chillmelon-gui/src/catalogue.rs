@@ -486,7 +486,7 @@ mod tests {
     assert!(refresh(&store, |_| panic!("unsafe fetch")).is_err());
     assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
     fs::remove_file(home.join("ChilloutVR.exe")).unwrap();
-    fs::create_dir(home.join(".chillmelon")).unwrap();
+    store.setup().unwrap();
     fs::write(home.join(".chillmelon/config.yaml"), format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", home.display())).unwrap();
     assert!(refresh(&store, |_| panic!("registered game")).is_err());
     assert!(!home.join(".chillmelon/cache").exists());
@@ -502,6 +502,7 @@ mod tests {
     let path = dir.join("catalogue.json");
     assert!(read(&store).unwrap_err().contains("missing"));
     assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+    store.setup().unwrap();
     fs::create_dir_all(&path).unwrap();
     assert!(read(&store).unwrap_err().contains("unavailable"));
     fs::remove_dir(&path).unwrap();

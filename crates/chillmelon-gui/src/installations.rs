@@ -501,7 +501,8 @@ mod tests {
       fs::create_dir(path.join("ChilloutVR_Data")).unwrap();
       fs::write(path.join("ChilloutVR.exe"), []).unwrap();
     }
-    fs::create_dir(&settings).unwrap();
+    store.setup().unwrap();
+    fs::remove_file(settings.join("config.lock")).unwrap();
     let id = "11111111-1111-4111-8111-111111111111";
     let yaml = format!(
       "version: 1\nselected_installation: {id}\ninstallations:\n  - id: {id}\n    name: Main\n    path: '{}'\n  - id: 22222222-2222-4222-8222-222222222222\n    name: Broken\n    path: '{}'\n",

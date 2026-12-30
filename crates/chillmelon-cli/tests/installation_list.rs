@@ -1,3 +1,4 @@
+use chillmelon_core::ConfigurationStore;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
@@ -40,7 +41,7 @@ fn missing_and_invalid_configuration_stay_untouched() {
   assert_eq!(result(root, 2)["error"]["code"], "configuration_missing");
   assert!(!dir.exists());
 
-  fs::create_dir(&dir).unwrap();
+  ConfigurationStore::from_home(root).setup().unwrap();
   let file = dir.join("config.yaml");
   fs::write(&file, "version: 999").unwrap();
   assert!(run(root, &[], 2).contains("999"));
@@ -53,7 +54,7 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
   let home = tempdir().unwrap();
   let root = home.path();
   let dir = root.join(".chillmelon");
-  fs::create_dir(&dir).unwrap();
+  ConfigurationStore::from_home(root).setup().unwrap();
   let file = dir.join("config.yaml");
   fs::write(&file, "version: 1\ninstallations: []\n").unwrap();
   assert!(run(root, &[], 0).contains("No saved installations"));
