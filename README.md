@@ -283,6 +283,8 @@ Both reject saved installation folders and their subdirectories even if game fil
 They resolve aliases and reject broken links or unresolved parent traversal.
 On Unix, new cache directories and their missing parents
 are private (0700 before umask). Existing permissions stay unchanged. Refresh does not create configuration.
+On Windows, first refresh of the default cache uses the same protected application directory as setup.
+It refuses unsafe existing application directories. Custom cache locations keep their own permissions.
 This check cannot guard against path replacement, unregistered incomplete games or hostile links.
 Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
 `catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
@@ -336,8 +338,12 @@ before explicitly changing permissions. Never trust previously exposed settings 
   must belong to the effective user and deny group and other writes. Existing read access is allowed. New directories
   and files use 0700 and 0600 respectively, subject to umask. Atomic saves install a new private file.
 - Windows holds directory handles without delete sharing through access and replacement, rejects reparse points
-  and checks ownership and access lists. Only the effective user, SYSTEM and Administrators are trusted. The user
-  needs full control, inheritable on directories. New application directories start with a protected access list.
+  and checks each ancestor for trusted ownership and rights to delete children or change permissions.
+  Ancestors may allow shared reads or creation of siblings. TrustedInstaller is trusted on ancestors only.
+  The application directory requires a protected access list. Only the effective user, SYSTEM and Administrators
+  may have access there and on configuration files. The user needs full control, inheritable on the directory.
+
+Relative configuration paths resolve once without following links. Parent traversal (`..`) is refused.
 
 These are integrity checks for local filesystems that enforce these rules. They do not cover administrators,
 same-account processes, previously granted open handles, or permission changes during use. They do not establish

@@ -7,7 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{ERROR_NO_TOKEN, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_NO_TOKEN, GENERIC_ALL, GENERIC_WRITE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
   ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
   SE_FILE_OBJECT, SetSecurityInfo,
@@ -20,9 +20,10 @@ use windows_sys::Win32::Security::{
   WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-  BY_HANDLE_FILE_INFORMATION, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
-  FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-  FILE_SHARE_WRITE, GetFileInformationByHandle, READ_CONTROL, WRITE_DAC,
+  BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
+  FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+  FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+  GetFileInformationByHandle, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Threading::{
   GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
@@ -149,22 +150,38 @@ fn verify_owner(
   Ok(())
 }
 
-fn verify_acl(
-  file: &File,
-  path: &Path,
-  directory: bool,
-  require_protected: bool,
-) -> Result<(), OperationStoreError> {
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+  Ancestor,
+  Directory,
+  ConfigurationParent,
+  File,
+}
+
+pub(crate) fn check_ancestor(file: &File, path: &Path) -> Result<(), OperationStoreError> {
+  verify_acl(file, path, Scope::Ancestor)
+}
+
+fn verify_acl(file: &File, path: &Path, scope: Scope) -> Result<(), OperationStoreError> {
   let user = UserSid::current().map_err(|error| io_error(path, error))?;
   let descriptor = Descriptor::read(file).map_err(|error| io_error(path, error))?;
-  verify_owner(&descriptor, &user, path)?;
+  let ancestor = scope == Scope::Ancestor;
+  let directory = matches!(scope, Scope::Directory | Scope::ConfigurationParent);
+  // Windows Modules Installer can own system directories on the profile path.
+  const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+  if !(ancestor
+    && !descriptor.owner.is_null()
+    && sid_text(path, descriptor.owner)? == TRUSTED_INSTALLER)
+  {
+    verify_owner(&descriptor, &user, path)?;
+  }
   if descriptor.dacl.is_null() {
     return Err(insecure(
       path,
       "missing or null DACL grants unrestricted access",
     ));
   }
-  if require_protected {
+  if scope == Scope::Directory {
     let mut control = 0;
     let mut revision = 0;
     // SAFETY: descriptor and output pointers are valid for this call.
@@ -192,6 +209,9 @@ fn verify_acl(
     // SAFETY: GetAce returns a pointer to an ACE inside the live ACL.
     let header = unsafe { &*ace.cast::<windows_sys::Win32::Security::ACE_HEADER>() };
     let ace_size = usize::from(header.AceSize);
+    if ancestor && (header.AceType == 1 || u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0) {
+      continue;
+    }
     if header.AceType != 0 || ace_size < 16 {
       return Err(insecure(path, "unsupported access-control entry"));
     }
@@ -203,6 +223,27 @@ fn verify_acl(
     if sid_header[0] != 1 || sid_header[1] > 15 || 8 + 8 + usize::from(sid_header[1]) * 4 > ace_size
     {
       return Err(insecure(path, "invalid SID in access-control entry"));
+    }
+    if ancestor {
+      // A shared root may allow creating siblings, but never replacing a child
+      // or changing this directory's security or reparse attributes.
+      let replacement = DELETE
+        | FILE_DELETE_CHILD
+        | WRITE_DAC
+        | WRITE_OWNER
+        | FILE_WRITE_ATTRIBUTES
+        | GENERIC_ALL
+        | GENERIC_WRITE;
+      if allowed.Mask & replacement != 0
+        && !trusted_sid(sid, &user)
+        && sid_text(path, sid)? != TRUSTED_INSTALLER
+      {
+        return Err(insecure(
+          path,
+          "untrusted ancestor replacement or permission change",
+        ));
+      }
+      continue;
     }
     if !trusted_sid(sid, &user) {
       return Err(insecure(
@@ -225,7 +266,7 @@ fn verify_acl(
       user_full_access = true;
     }
   }
-  if !user_full_access {
+  if !ancestor && !user_full_access {
     return Err(insecure(
       path,
       if directory {
@@ -274,12 +315,18 @@ fn open(path: &Path, directory: bool, write_dac: bool) -> Result<File, Operation
 
 pub(crate) fn check_directory(path: &Path) -> Result<(), OperationStoreError> {
   let file = open(path, true, false)?;
-  verify_acl(&file, path, true, true)
+  verify_acl(&file, path, Scope::Directory)
 }
 
 pub(crate) fn check_configuration_directory(path: &Path) -> Result<(), OperationStoreError> {
-  let file = open(path, true, false)?;
-  verify_acl(&file, path, true, false)
+  if path
+    .file_name()
+    .is_some_and(|name| name.eq_ignore_ascii_case(".chillmelon"))
+  {
+    return check_directory(path);
+  }
+  // Standalone YAML may inherit from the fully verified ancestor chain.
+  verify_acl(&open(path, true, false)?, path, Scope::ConfigurationParent)
 }
 
 pub(crate) fn check_open_file(file: &File, path: &Path) -> Result<(), OperationStoreError> {
@@ -291,7 +338,7 @@ pub(crate) fn check_open_file(file: &File, path: &Path) -> Result<(), OperationS
   if information.nNumberOfLinks != 1 {
     return Err(insecure(path, "file has additional hard links"));
   }
-  verify_acl(file, path, false, false)
+  verify_acl(file, path, Scope::File)
 }
 
 pub(crate) fn open_checked_file(path: &Path) -> Result<File, OperationStoreError> {
@@ -300,13 +347,10 @@ pub(crate) fn open_checked_file(path: &Path) -> Result<File, OperationStoreError
   Ok(file)
 }
 
-fn directory_descriptor(
-  path: &Path,
-  user: &UserSid,
-) -> Result<LocalAllocation, OperationStoreError> {
+fn sid_text(path: &Path, principal: PSID) -> Result<String, OperationStoreError> {
   let mut sid_string = null_mut();
   // SAFETY: user SID is valid and sid_string is a valid output slot.
-  if unsafe { ConvertSidToStringSidW(user.as_ptr(), &mut sid_string) } == 0 {
+  if unsafe { ConvertSidToStringSidW(principal, &mut sid_string) } == 0 {
     return Err(io_error(path, io::Error::last_os_error()));
   }
   let sid_allocation = LocalAllocation(sid_string.cast());
@@ -321,6 +365,14 @@ fn directory_descriptor(
   let sid = String::from_utf16(unsafe { std::slice::from_raw_parts(sid_string, length) })
     .map_err(|error| io_error(path, io::Error::new(io::ErrorKind::InvalidData, error)))?;
   drop(sid_allocation);
+  Ok(sid)
+}
+
+fn directory_descriptor(
+  path: &Path,
+  user: &UserSid,
+) -> Result<LocalAllocation, OperationStoreError> {
+  let sid = sid_text(path, user.as_ptr())?;
   let sddl = format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
   let wide: Vec<u16> = std::ffi::OsStr::new(&sddl)
     .encode_wide()
@@ -406,7 +458,7 @@ pub(crate) fn protect_directory(path: &Path) -> Result<(), OperationStoreError> 
       source: io::Error::from_raw_os_error(result as i32),
     });
   }
-  verify_acl(&file, path, true, true)
+  verify_acl(&file, path, Scope::Directory)
 }
 
 fn insecure(path: &Path, detail: &str) -> OperationStoreError {

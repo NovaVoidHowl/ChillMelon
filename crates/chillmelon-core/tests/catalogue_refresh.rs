@@ -3,6 +3,36 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+#[test]
+fn first_refresh_protects_default_storage_and_refuses_unsafe_reuse() {
+  let home = tempfile::tempdir().unwrap();
+  let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+  let path = store.catalogue_directory(None).join("catalogue.json");
+  let refresh = |path: &Path| {
+    refresh_catalogue_with_fetcher_at(path, test_time(1), |_| Ok(fixture("catalogue-valid.json")))
+      .catalogue
+  };
+  assert!(matches!(refresh(&path), CatalogueRefreshState::Fresh(_)));
+  assert!(!home.path().join(".chillmelon/config.yaml").exists());
+  store.setup().unwrap();
+  assert!(
+    std::process::Command::new("icacls")
+      .arg(home.path().join(".chillmelon"))
+      .args(["/grant", "*S-1-1-0:W"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  let before = fs::read(&path).unwrap();
+  assert!(!matches!(refresh(&path), CatalogueRefreshState::Fresh(_)));
+  assert_eq!(before, fs::read(path).unwrap());
+  assert!(matches!(
+    refresh(&home.path().join("custom/catalogue.json")),
+    CatalogueRefreshState::Fresh(_)
+  ));
+}
+
 use chillmelon_core::{
   CatalogueCacheError, CatalogueRefreshError, CatalogueRefreshState, FlagListRefreshError,
   FlagListRefreshState, MOD_CATALOGUE_URL, MOD_FLAG_LIST_URL, RemoteFetchError,

@@ -3,6 +3,132 @@ use std::fs;
 use chillmelon_core::{ConfigurationError, load_configuration};
 use tempfile::tempdir;
 
+#[test]
+fn relative_configuration_uses_the_original_home() {
+  if std::env::var_os("CM_RELATIVE_CHILD").is_none() {
+    let home = tempdir().unwrap();
+    assert!(
+      std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "relative_configuration_uses_the_original_home"])
+        .current_dir(home.path())
+        .env("CM_RELATIVE_CHILD", "1")
+        .status()
+        .unwrap()
+        .success()
+    );
+    return;
+  }
+  use chillmelon_core::ConfigurationStore;
+  fs::create_dir("nested").unwrap();
+  let dot = ConfigurationStore::from_home(".");
+  let nested = ConfigurationStore::from_home("nested");
+  std::env::set_current_dir("nested").unwrap();
+  dot.setup().unwrap();
+  nested.setup().unwrap();
+  dot.load().unwrap();
+  nested.snapshot().unwrap();
+  load_configuration("./.chillmelon/config.yaml").unwrap();
+  assert!(matches!(ConfigurationStore::from_home("missing/..").load(),
+    Err(chillmelon_core::ConfigurationStoreError::Configuration(ConfigurationError::Io { source, .. }))
+      if source.kind() == std::io::ErrorKind::InvalidInput));
+}
+
+#[test]
+fn rejects_parent_traversal_before_resolving_a_missing_component() {
+  assert!(
+    matches!(load_configuration("missing/../.chillmelon/config.yaml"),
+    Err(ConfigurationError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidInput)
+  );
+}
+
+#[test]
+fn direct_load_rejects_extra_links() {
+  let home = tempdir().unwrap();
+  chillmelon_core::ConfigurationStore::from_home(home.path())
+    .setup()
+    .unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  fs::hard_link(&path, home.path().join("extra")).unwrap();
+  assert!(matches!(
+    load_configuration(&path),
+    Err(ConfigurationError::Io { .. })
+  ));
+  #[cfg(unix)]
+  {
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(home.path().join("extra"), &path).unwrap();
+    assert!(matches!(
+      load_configuration(path),
+      Err(ConfigurationError::Io { .. })
+    ));
+  }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_load_rejects_writable_file_or_parent() {
+  use std::os::unix::fs::PermissionsExt;
+  for name in ["config.yaml", ""] {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    fs::write(&path, configuration("one", "two", SECOND)).unwrap();
+    fs::set_permissions(dir.path().join(name), fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(
+      load_configuration(path),
+      Err(ConfigurationError::Io { .. })
+    ));
+  }
+}
+
+#[cfg(windows)]
+#[test]
+fn rejects_inherited_application_permissions_without_repair() {
+  let home = tempdir().unwrap();
+  let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let app = home.path().join(".chillmelon");
+  assert!(
+    std::process::Command::new("icacls")
+      .arg(&app)
+      .arg("/inheritance:e")
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(store.load().is_err());
+  assert!(load_configuration(app.join("config.yaml")).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn direct_load_rechecks_windows_permissions_between_calls() {
+  for (name, rights) in [
+    (".", "(DC)"),
+    (".", "(WDAC)"),
+    (".", "(DE)"),
+    (".", "(WO)"),
+    (".chillmelon", "W"),
+    (".chillmelon/config.yaml", "W"),
+  ] {
+    let home = tempdir().unwrap();
+    let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let path = home.path().join(".chillmelon/config.yaml");
+    load_configuration(&path).unwrap();
+    assert!(
+      std::process::Command::new("icacls")
+        .arg(home.path().join(name))
+        .arg("/grant")
+        .arg(format!("*S-1-1-0:{rights}"))
+        .status()
+        .unwrap()
+        .success()
+    );
+    assert!(load_configuration(&path).is_err());
+    assert!(store.snapshot().is_err());
+  }
+}
+
 const FIRST: &str = "550e8400-e29b-41d4-a716-446655440000";
 const SECOND: &str = "550e8400-e29b-41d4-a716-446655440001";
 #[cfg(not(windows))]

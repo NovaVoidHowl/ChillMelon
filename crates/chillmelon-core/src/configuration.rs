@@ -179,7 +179,8 @@ struct RawInstallation {
 /// A missing configuration and its parent directory are not created.
 pub fn load_configuration(path: impl AsRef<Path>) -> Result<Configuration, ConfigurationError> {
   let path = path.as_ref();
-  let absolute = std::path::absolute(path).map_err(|source| read_error(path, source))?;
+  let absolute =
+    crate::configuration_store::absolute_path(path).map_err(|source| read_error(path, source))?;
   let path = absolute.as_path();
   let _directory = crate::configuration_store::require_path(path)?;
   let directory = path

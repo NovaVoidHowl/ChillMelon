@@ -4,8 +4,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   use std::path::PathBuf;
 
   use chillmelon_core::{
-    ConfigurationStore, ConfirmDatabaseInitialisation, ConfirmDirectoryPermissionChange,
-    OperationStore, OperationStoreError,
+    ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
   };
   use rusqlite::Connection;
 
@@ -24,8 +23,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   }
 
   ConfigurationStore::from_home(&home).setup()?;
+  // Probe the original setup ACLs before any operation storage is opened.
+  println!("configured");
+  io::stdout().flush()?;
+  let mut acknowledgement = String::new();
+  io::stdin().read_line(&mut acknowledgement)?;
+  if acknowledgement.trim() != "checked" {
+    return Err("expected configuration access check".into());
+  }
   let store = OperationStore::from_home(&home);
-  store.protect_directory(ConfirmDirectoryPermissionChange)?;
   store.initialise(ConfirmDatabaseInitialisation)?;
   store.validate()?;
   let mut connection = Connection::open(home.join(".chillmelon/operations.sqlite3"))?;
@@ -67,8 +73,7 @@ fn test_impersonated_store(home: &std::path::Path) -> Result<(), Box<dyn std::er
   use std::io;
 
   use chillmelon_core::{
-    ConfigurationStore, ConfirmDatabaseInitialisation, ConfirmDirectoryPermissionChange,
-    OperationStore, OperationStoreError,
+    ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
   };
   use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 
@@ -86,7 +91,6 @@ fn test_impersonated_store(home: &std::path::Path) -> Result<(), Box<dyn std::er
   let result = (|| -> Result<(), Box<dyn std::error::Error>> {
     ConfigurationStore::from_home(home).setup()?;
     let store = OperationStore::from_home(home);
-    store.protect_directory(ConfirmDirectoryPermissionChange)?;
     store.initialise(ConfirmDatabaseInitialisation)?;
     store.validate()?;
     Ok(())

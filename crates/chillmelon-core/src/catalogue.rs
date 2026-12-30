@@ -581,7 +581,18 @@ fn load_catalogue_cache(path: &Path) -> Result<(u64, CatalogueSnapshot), Catalog
   ))
 }
 
-fn lock_cache(path: &Path) -> io::Result<fs::File> {
+fn lock_cache(path: &Path) -> io::Result<(fs::File, Vec<fs::File>)> {
+  #[cfg(windows)]
+  let guard = if path.ends_with(".chillmelon/cache/catalogue/catalogue.json") {
+    let home = path.ancestors().nth(4).ok_or(io::ErrorKind::InvalidInput)?;
+    crate::ConfigurationStore::from_home(home)
+      .prepare_directory()
+      .map_err(io::Error::other)?
+  } else {
+    Vec::new()
+  };
+  #[cfg(not(windows))]
+  let guard = Vec::new();
   if let Some(parent) = path.parent() {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -603,7 +614,7 @@ fn lock_cache(path: &Path) -> io::Result<fs::File> {
     .write(true)
     .open(lock_path)?;
   lock.lock()?;
-  Ok(lock)
+  Ok((lock, guard))
 }
 
 // The counter covers in-flight requests too. Only successful writes advance the

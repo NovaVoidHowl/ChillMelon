@@ -129,6 +129,24 @@ impl From<ConfigurationError> for ConfigurationStoreError {
   }
 }
 
+fn reject_traversal(path: &Path) -> io::Result<()> {
+  if path
+    .components()
+    .any(|part| part == std::path::Component::ParentDir)
+  {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidInput,
+      "configuration path must not contain parent traversal",
+    ));
+  }
+  Ok(())
+}
+
+pub(crate) fn absolute_path(path: &Path) -> io::Result<PathBuf> {
+  reject_traversal(path)?;
+  std::path::absolute(path)
+}
+
 impl ConfigurationStore {
   /// Locate the store for the current user without creating any files.
   pub fn for_current_user() -> Result<Self, ConfigurationStoreError> {
@@ -140,28 +158,16 @@ impl ConfigurationStore {
   /// Locate a store under an explicitly supplied home directory.
   pub fn from_home(home: impl AsRef<Path>) -> Self {
     Self {
-      directory: home.as_ref().join(".chillmelon"),
+      // Keep invalid input intact so the absolute-only guards reject it.
+      directory: absolute_path(home.as_ref())
+        .unwrap_or_else(|_| home.as_ref().to_owned())
+        .join(".chillmelon"),
     }
   }
 
   /// Explicitly initialise an empty configuration, without replacing an existing file.
   pub fn setup(&self) -> Result<(), ConfigurationStoreError> {
-    let _home = guard_path(
-      self
-        .directory
-        .parent()
-        .ok_or(ConfigurationStoreError::HomeUnavailable)?,
-    )
-    .map_err(|source| io_error("cannot protect configuration home", &self.directory, source))?;
-    create_directory(&self.directory)?;
-    let _directory = guard_directory(&self.directory).map_err(|source| {
-      io_error(
-        "cannot protect configuration directory",
-        &self.directory,
-        source,
-      )
-    })?;
-    hide_directory(&self.directory)?;
+    let _directory = self.prepare_directory()?;
     let _lock = self.lock(true)?;
     let path = self.config_path();
     let mut temporary = stage(&self.directory)
@@ -178,6 +184,26 @@ impl ConfigurationStore {
       }
     })?;
     Ok(())
+  }
+
+  pub(crate) fn prepare_directory(&self) -> Result<Vec<File>, ConfigurationStoreError> {
+    let _home = guard_path(
+      self
+        .directory
+        .parent()
+        .ok_or(ConfigurationStoreError::HomeUnavailable)?,
+    )
+    .map_err(|source| io_error("cannot protect configuration home", &self.directory, source))?;
+    create_directory(&self.directory)?;
+    let guard = guard_directory(&self.directory).map_err(|source| {
+      io_error(
+        "cannot protect configuration directory",
+        &self.directory,
+        source,
+      )
+    })?;
+    hide_directory(&self.directory)?;
+    Ok(guard)
   }
 
   /// Load configuration while holding a shared inter-process lock.
@@ -505,6 +531,7 @@ fn protection_error(error: crate::OperationStoreError) -> io::Error {
 // Linux ownership and write checks keep each checked name stable. Windows
 // needs every no-delete handle until the last read, cleanup or rename.
 fn guard_path(path: &Path) -> io::Result<Vec<File>> {
+  reject_traversal(path)?;
   #[cfg(target_os = "linux")]
   {
     crate::operation_store::check_storage_path(path).map_err(protection_error)?;
@@ -512,7 +539,9 @@ fn guard_path(path: &Path) -> io::Result<Vec<File>> {
   }
   #[cfg(windows)]
   {
-    crate::windows_storage_path::hold_storage_ancestors(path)
+    crate::windows_storage_path::hold_checked_ancestors(path, |file, component| {
+      crate::windows_storage_acl::check_ancestor(file, component).map_err(protection_error)
+    })
   }
   #[cfg(not(any(windows, target_os = "linux")))]
   {
