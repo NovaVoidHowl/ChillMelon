@@ -1,3 +1,6 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -5,7 +8,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use chillmelon_core::{ConfigurationError, ConfigurationStore, ConfigurationStoreError};
-use tempfile::tempdir;
+use private::tempdir;
 use uuid::Uuid;
 
 #[cfg(target_os = "linux")]
@@ -224,7 +227,7 @@ fn adding_and_selecting_installations_validates_and_preserves_comments() {
   let store = ConfigurationStore::from_home(home.path());
   store.setup().unwrap();
   let path = home.path().join(".chillmelon/config.yaml");
-  fs::write(&path, "# top comment\nversion: 1  # version comment\ninstallations: [] # games\nselected_installation: null # choice\n# trailing comment\n").unwrap();
+  private::write_config(&path, "# top comment\nversion: 1  # version comment\ninstallations: [] # games\nselected_installation: null # choice\n# trailing comment\n").unwrap();
   store.set_theme(chillmelon_core::ThemeChoice::Dark).unwrap();
   let first = home.path().join("game # 'one'");
   let second = home.path().join("game two");
@@ -393,7 +396,7 @@ fn refuses_to_update_unrecognised_or_malformed_configuration() {
     "version: 1\ninstallations: []\nunknown: true\n",
     "version: [\n",
   ] {
-    fs::write(&path, text).unwrap();
+    private::write_config(&path, text).unwrap();
     assert!(store.add_installation("Example", &game_path).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
   }
@@ -599,7 +602,7 @@ fn theme_survives_installation_edits_and_protects_invalid_settings() {
     assert_eq!(config.selected_installation(), Some(id));
   }
   let bad = "version: 1\ninstallations: []\ntheme: invalid\n";
-  fs::write(&path, bad).unwrap();
+  private::write_config(&path, bad).unwrap();
   assert!(store.set_theme(ThemeChoice::Light).is_err());
   assert_eq!(fs::read_to_string(path).unwrap(), bad);
 }

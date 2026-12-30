@@ -921,7 +921,7 @@ mod guarded_connection_tests {
   }
 
   fn setup() -> (tempfile::TempDir, PathBuf) {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::private::tempdir().unwrap();
     ConfigurationStore::from_home(home.path()).setup().unwrap();
     let store = OperationStore::from_home(home.path());
     #[cfg(windows)]
@@ -1078,7 +1078,7 @@ mod tests {
 
   #[test]
   fn directory_owned_by_another_user_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::private::tempdir().unwrap();
     let metadata = fs::symlink_metadata(directory.path()).unwrap();
     let other_uid = metadata.uid().wrapping_add(1);
     assert!(matches!(

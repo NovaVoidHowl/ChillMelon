@@ -299,9 +299,9 @@ mod tests {
 
   #[test]
   fn scan_uses_only_the_explicit_target() {
-    let home = std::env::temp_dir().join(format!("chillmelon-gui-mods-{}", std::process::id()));
-    fs::create_dir(&home).unwrap();
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     store.setup().unwrap();
     let game = home.join("game");
     assert!(scan(Ok(&store), None, Some(&game)).is_err());
@@ -323,7 +323,7 @@ mod tests {
       direct
     );
     let cache = store.catalogue_directory(None);
-    fs::create_dir_all(&cache).unwrap();
+    crate::private::create_dir_all(&cache).unwrap();
     let mut fixture =
       include_str!("../../chillmelon-core/tests/fixtures/compiler_fixture.hex").lines();
     let mut dll = vec![0; fixture.next().unwrap().parse().unwrap()];
@@ -375,7 +375,6 @@ mod tests {
         assert!(row.contains(&format!("Cached status: {expected}")), "{row}");
       }
     }
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]

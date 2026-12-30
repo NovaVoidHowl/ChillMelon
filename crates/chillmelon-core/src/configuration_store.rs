@@ -838,7 +838,7 @@ mod tests {
   #[cfg(windows)]
   #[test]
   fn first_writer_replaces_configuration_after_an_unlocked_snapshot_closes() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::private::tempdir().unwrap();
     let store = ConfigurationStore::from_home(home.path());
     store.setup().unwrap();
     let lock_path = store.directory.join("config.lock");
@@ -870,14 +870,14 @@ mod tests {
   #[cfg(target_os = "linux")]
   #[test]
   fn refuses_same_content_replacement_with_an_extra_link() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::private::tempdir().unwrap();
     let store = ConfigurationStore::from_home(home.path());
     store.setup().unwrap();
     let _directory = store.require_configuration().unwrap();
     let _lock = store.lock(true).unwrap();
     let (original, expected) = store.read().unwrap();
     let other = home.path().join("replacement");
-    fs::write(&other, &original).unwrap();
+    crate::private::write_config(&other, &original).unwrap();
     let result = store.edit(&original, &expected, |_| {
       fs::remove_file(store.config_path()).unwrap();
       fs::hard_link(&other, store.config_path()).unwrap();
@@ -891,7 +891,7 @@ mod tests {
   #[cfg(windows)]
   #[test]
   fn update_blocks_replacement_of_home_and_lock() {
-    let parent = tempfile::tempdir().unwrap();
+    let parent = crate::private::tempdir().unwrap();
     let home = parent.path().join("home");
     fs::create_dir(&home).unwrap();
     let store = ConfigurationStore::from_home(&home);
@@ -908,14 +908,14 @@ mod tests {
 
   #[test]
   fn refuses_to_overwrite_an_external_edit_during_an_update() {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::private::tempdir().unwrap();
     let store = ConfigurationStore::from_home(home.path());
     store.setup().unwrap();
     let _lock = store.lock(true).unwrap();
     let (original, expected) = store.read().unwrap();
     let changed = "# external edit\nversion: 1\ninstallations: []\nselected_installation: null\n";
     let result = store.edit(&original, &expected, |_root| {
-      fs::write(store.config_path(), changed).unwrap();
+      crate::private::write_config(store.config_path(), changed).unwrap();
       Ok(())
     });
     assert!(matches!(

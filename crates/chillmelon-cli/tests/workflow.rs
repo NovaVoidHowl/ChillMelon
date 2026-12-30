@@ -1,3 +1,6 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 mod common;
 
 use chillmelon_core::ConfigurationStore;
@@ -32,7 +35,7 @@ fn run(home: &Path, args: &[&str], status: i32) -> Value {
 
 #[test]
 fn saved_selection_never_replaces_an_explicit_target() {
-  let temp = tempfile::tempdir().unwrap();
+  let temp = private::tempdir().unwrap();
   let home = temp.path();
   let apps = home.join(".steam/steam/steamapps");
   let game = apps.join("common/Test Game");
@@ -57,7 +60,7 @@ fn saved_selection_never_replaces_an_explicit_target() {
     "selected_installation":"550e8400-e29b-41d4-a716-446655440001"
   })
   .to_string();
-  fs::write(&config, &source).unwrap();
+  private::write_config(&config, &source).unwrap();
 
   let saved = run(home, &["installation", "list"], 0);
   let target = saved["data"]["installations"][0]["path"].as_str().unwrap();

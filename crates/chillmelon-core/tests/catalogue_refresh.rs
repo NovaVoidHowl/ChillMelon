@@ -1,3 +1,6 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -6,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[test]
 fn relative_cache_override_works_outside_the_default_home() {
   if std::env::var_os("CM_RELATIVE_CACHE_CHILD").is_none() {
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = private::tempdir().unwrap();
     assert!(
       std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -21,7 +24,7 @@ fn relative_cache_override_works_outside_the_default_home() {
     );
     return;
   }
-  let home = tempfile::tempdir().unwrap();
+  let home = private::tempdir().unwrap();
   let store = chillmelon_core::ConfigurationStore::from_home(home.path());
   let dir = Path::new(".chillmelon/cache/catalogue");
   let guard = store.prepare_catalogue_directory(dir).unwrap();
@@ -38,7 +41,7 @@ fn relative_cache_override_works_outside_the_default_home() {
 #[test]
 fn first_refresh_protects_default_across_drive_prefixes() {
   for verbatim_home in [false, true] {
-    let home = tempfile::tempdir().unwrap();
+    let home = private::tempdir().unwrap();
     let verbatim = fs::canonicalize(home.path()).unwrap();
     let ordinary = Path::new(verbatim.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
     let (root, cache_root) = if verbatim_home {
@@ -64,7 +67,7 @@ fn first_refresh_protects_default_across_drive_prefixes() {
 #[cfg(windows)]
 #[test]
 fn first_refresh_protects_default_storage_and_refuses_unsafe_reuse() {
-  let home = tempfile::tempdir().unwrap();
+  let home = private::tempdir().unwrap();
   let store = chillmelon_core::ConfigurationStore::from_home(home.path());
   let path = home
     .path()
@@ -139,7 +142,7 @@ fn fixture(path: &str) -> String {
 
 #[test]
 fn refresh_caches_catalogue_and_matches_raw_flags_by_mod_id() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let refreshed_at = test_time(1_234_567);
   let catalogue_fixture = fixture("catalogue-valid.json");
@@ -176,7 +179,7 @@ fn refresh_caches_catalogue_and_matches_raw_flags_by_mod_id() {
 
 #[test]
 fn refresh_reports_malformed_catalogue_response_when_no_cache_exists() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let malformed_fixture = fixture("catalogue-malformed.json");
   let flag_fixture = fixture("flags-valid.json");
@@ -209,7 +212,7 @@ fn refresh_reports_malformed_catalogue_response_when_no_cache_exists() {
 
 #[test]
 fn refresh_uses_valid_cache_as_stale_when_catalogue_service_fails() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let first_refresh = test_time(100);
   let catalogue_fixture = fixture("catalogue-valid.json");
@@ -255,7 +258,7 @@ fn refresh_uses_valid_cache_as_stale_when_catalogue_service_fails() {
 
 #[test]
 fn positional_catalogue_entries_do_not_replace_a_valid_cache() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let first = refresh_catalogue_with_fetcher_at(&cache_path, test_time(100), |url| {
     if url == MOD_CATALOGUE_URL {
@@ -282,7 +285,7 @@ fn positional_catalogue_entries_do_not_replace_a_valid_cache() {
 
 #[test]
 fn refresh_reports_failure_when_service_fails_and_cache_is_missing() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let flag_fixture = fixture("flags-valid.json");
 
@@ -304,7 +307,7 @@ fn refresh_reports_failure_when_service_fails_and_cache_is_missing() {
 
 #[test]
 fn refresh_reports_failure_when_cache_write_fails_and_no_cache_exists() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache-directory");
   let catalogue_fixture = fixture("catalogue-valid.json");
   let flag_fixture = fixture("flags-valid.json");
@@ -338,7 +341,7 @@ fn refresh_reports_failure_when_cache_write_fails_and_no_cache_exists() {
 
 #[test]
 fn flag_list_failure_does_not_hide_successful_catalogue_refresh() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache_path = temporary.path().join("catalogue-cache.json");
   let catalogue_fixture = fixture("catalogue-valid.json");
   let mut calls = BTreeMap::<String, usize>::new();
@@ -380,7 +383,7 @@ fn malformed_flags_leave_a_fresh_cached_catalogue() {
     r#"[{"_id":42,"flag":1.5}]"#,
     r#"[{"_id":42,"flag":1},{"_id":17,"flag":null}]"#,
   ] {
-    let temporary = tempfile::tempdir().unwrap();
+    let temporary = private::tempdir().unwrap();
     let cache = temporary.path().join("catalogue.json");
     let result = refresh_catalogue_with_fetcher_at(&cache, test_time(1), |url| {
       Ok(match url {
@@ -403,7 +406,7 @@ fn malformed_flags_leave_a_fresh_cached_catalogue() {
 
 #[test]
 fn last_flag_wins_even_when_the_catalogue_is_unavailable() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let result =
     refresh_catalogue_with_fetcher_at(temporary.path().join("cache"), test_time(1), |url| {
       if url == MOD_FLAG_LIST_URL {
@@ -420,7 +423,7 @@ fn last_flag_wins_even_when_the_catalogue_is_unavailable() {
 
 #[test]
 fn fallback_rejects_an_out_of_range_cache_timestamp() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
   let payload = serde_json::json!({
     "last_successful_refresh_unix_seconds": u64::MAX,
@@ -445,7 +448,7 @@ fn fallback_rejects_an_out_of_range_cache_timestamp() {
 
 #[test]
 fn oversized_responses_fail_independently() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
   let first = refresh_catalogue_with_fetcher_at(&cache, test_time(1), |url| {
     if url == MOD_CATALOGUE_URL {
@@ -496,7 +499,7 @@ fn older_refresh_cannot_replace_newer_process_result() {
     return;
   }
 
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
   let older = test_time(20) + Duration::from_millis(100);
   let late = refresh_catalogue_with_fetcher_at(&cache, older, |url| {
@@ -532,7 +535,7 @@ fn older_refresh_cannot_replace_newer_process_result() {
 
 #[test]
 fn later_refresh_wins_after_clock_moves_backwards() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
   let first = refresh_catalogue_with_fetcher_at(&cache, test_time(200), |_| Ok("[]".into()));
   assert!(matches!(first.catalogue, CatalogueRefreshState::Fresh(_)));
@@ -556,7 +559,7 @@ fn later_refresh_wins_after_clock_moves_backwards() {
 
 #[test]
 fn overlapping_refreshes_with_equal_times_commit_in_request_order() {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
   let (started, waiting) = std::sync::mpsc::channel();
   let (release, resume) = std::sync::mpsc::channel();
@@ -601,7 +604,7 @@ fn invalid_utf8_cache_with_sequence_can_be_replaced() {
 }
 
 fn check_invalid_utf8_recovery(with_sequence: bool) {
-  let temporary = tempfile::tempdir().unwrap();
+  let temporary = private::tempdir().unwrap();
   let cache = temporary.path().join("catalogue.json");
   if with_sequence {
     let initial = refresh_catalogue_with_fetcher_at(&cache, test_time(1), |_| Ok("[]".into()));
@@ -628,7 +631,7 @@ fn check_invalid_utf8_recovery(with_sequence: bool) {
 
 #[test]
 fn refresh_checks_the_resolved_cache_before_writing() {
-  let temp = tempfile::tempdir().unwrap();
+  let temp = private::tempdir().unwrap();
   let root = temp.path();
   let safe = |path: &Path| chillmelon_core::validate_cache_directory(path, None).is_ok();
   let game = root.join("game");
@@ -652,11 +655,11 @@ fn refresh_checks_the_resolved_cache_before_writing() {
 
 #[test]
 fn registered_paths_are_protected_even_when_missing() {
-  let temp = tempfile::tempdir().unwrap();
+  let temp = private::tempdir().unwrap();
   let root = temp.path();
   let yaml = root.join("config.yaml");
   let check = |game: &Path, cache: &Path| {
-    fs::write(&yaml, format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", game.display())).unwrap();
+    private::write_config(&yaml, format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", game.display())).unwrap();
     let config = chillmelon_core::load_configuration(&yaml).unwrap();
     chillmelon_core::validate_cache_directory(cache, Some(&config))
   };

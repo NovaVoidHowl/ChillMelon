@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 pub mod catalogue;
 pub mod installations;
 pub mod installed_mods;

@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use std::error::Error;
 use std::fmt;
 use std::fs;

@@ -1,7 +1,10 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use chillmelon_core::ConfigurationStore;
+use private::tempdir;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
-use tempfile::tempdir;
 
 fn run(home: &Path, args: &[&str], status: i32) -> Value {
   let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
@@ -70,7 +73,7 @@ fn setup_is_explicit_and_never_replaces_a_file() {
     run(root, &["installation", "list"], 0)["installations"],
     json!([])
   );
-  fs::write(&file, "version: 999").unwrap();
+  private::write_config(&file, "version: 999").unwrap();
   assert_eq!(run(root, &setup, 3), "configuration_conflict");
   assert_eq!(run(root, &add, 2), "invalid_configuration");
   assert_eq!(fs::read_to_string(file).unwrap(), "version: 999");
@@ -172,7 +175,7 @@ fn invalid_utf8_is_rejected_without_replacing_the_configuration() {
   let root = home.path();
   let file = root.join(".chillmelon/config.yaml");
   ConfigurationStore::from_home(root).setup().unwrap();
-  fs::write(&file, [0xff]).unwrap();
+  private::write_config(&file, [0xff]).unwrap();
   for args in [
     &["installation", "list"][..],
     &["installation", "add", "Test", "."],
