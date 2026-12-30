@@ -52,7 +52,7 @@ fn first_refresh_protects_default_across_drive_prefixes() {
       let guard = store.prepare_catalogue_directory(&dir).unwrap();
       assert!(!guard.is_empty());
       let result =
-        refresh_catalogue_with_fetcher_at(&dir.join("catalogue.json"), test_time(1), |_| {
+        refresh_catalogue_with_fetcher_at(dir.join("catalogue.json"), test_time(1), |_| {
           Ok(fixture("catalogue-valid.json"))
         });
       assert!(matches!(result.catalogue, CatalogueRefreshState::Fresh(_)));
