@@ -147,6 +147,30 @@ pub(crate) fn absolute_path(path: &Path) -> io::Result<PathBuf> {
   std::path::absolute(path)
 }
 
+#[cfg(windows)]
+fn same_cache_path(actual: &Path, default: &Path) -> bool {
+  use std::path::{Component, Prefix};
+
+  // Compare only. Keep the original paths for all storage and reparse checks.
+  let mut left = actual.components();
+  let mut right = default.components();
+  let same_prefix = match (left.next(), right.next()) {
+    (Some(Component::Prefix(a)), Some(Component::Prefix(b))) => match (a.kind(), b.kind()) {
+      (Prefix::Disk(x) | Prefix::VerbatimDisk(x), Prefix::Disk(y) | Prefix::VerbatimDisk(y)) => {
+        x == y
+      }
+      (
+        Prefix::UNC(x, a) | Prefix::VerbatimUNC(x, a),
+        Prefix::UNC(y, b) | Prefix::VerbatimUNC(y, b),
+      ) => x.eq_ignore_ascii_case(y) && a.eq_ignore_ascii_case(b),
+      _ => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+    },
+    _ => false,
+  };
+  let folded = |part: Component<'_>| part.as_os_str().to_ascii_lowercase();
+  same_prefix && left.map(folded).eq(right.map(folded))
+}
+
 impl ConfigurationStore {
   /// Locate the store for the current user without creating any files.
   pub fn for_current_user() -> Result<Self, ConfigurationStoreError> {
@@ -248,9 +272,7 @@ impl ConfigurationStore {
       let actual = std::path::absolute(directory)
         .map_err(|source| io_error("cannot resolve cache directory", directory, source))?;
       let default = self.catalogue_directory(None);
-      if Path::new(&actual.as_os_str().to_ascii_lowercase())
-        == Path::new(&default.as_os_str().to_ascii_lowercase())
-      {
+      if same_cache_path(&actual, &default) {
         return self.prepare_directory();
       }
     }
@@ -790,6 +812,28 @@ fn hide_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(windows)]
+  #[test]
+  fn cache_prefix_aliases_keep_distinct_roots_and_namespaces_apart() {
+    let ordinary = Path::new(r"\\server\share\Cache");
+    let verbatim = Path::new(r"\\?\UNC\SERVER\share\cache");
+    assert!(same_cache_path(ordinary, verbatim));
+    assert!(same_cache_path(verbatim, ordinary));
+    assert!(!same_cache_path(
+      ordinary,
+      Path::new(r"\\?\UNC\server\other\cache")
+    ));
+    let drive = Path::new(r"C:\cache");
+    for other in [
+      r"\\?\D:\cache",
+      r"\\.\C:\cache",
+      r"\\?\C:\other\cache",
+      r"\\?\Volume{abc}\cache",
+    ] {
+      assert!(!same_cache_path(drive, Path::new(other)));
+    }
+  }
 
   #[cfg(windows)]
   #[test]
