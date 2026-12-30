@@ -491,15 +491,29 @@ impl ConfigurationStore {
       .write_all(edited.as_bytes())
       .and_then(|()| temporary.as_file().sync_all())
       .map_err(|source| io_error("cannot stage configuration in", &self.directory, source))?;
-    let current = read_checked(&path)
-      .map_err(|source| io_error("cannot recheck configuration", &path, source))?;
-    if current != original {
-      return Err(self.conflict("file changed while saving; retry after reviewing it"));
+    // A snapshot can open the file just before the first writer creates the lock.
+    // MoveFileExW may then deny replacement until that reader closes its handle.
+    let start = Instant::now();
+    loop {
+      let current = read_checked(&path)
+        .map_err(|source| io_error("cannot recheck configuration", &path, source))?;
+      if current != original {
+        return Err(self.conflict("file changed while saving; retry after reviewing it"));
+      }
+      match temporary.persist(&path) {
+        Ok(_) => return Ok(()),
+        // ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION.
+        Err(error)
+          if cfg!(windows)
+            && matches!(error.error.raw_os_error(), Some(5 | 32))
+            && start.elapsed() < Duration::from_secs(1) =>
+        {
+          temporary = error.file;
+          thread::sleep(Duration::from_millis(20));
+        }
+        Err(error) => return Err(io_error("cannot replace configuration", &path, error.error)),
+      }
     }
-    temporary
-      .persist(&path)
-      .map_err(|error| io_error("cannot replace configuration", &path, error.error))?;
-    Ok(())
   }
 
   fn conflict(&self, detail: &str) -> ConfigurationStoreError {
@@ -647,7 +661,7 @@ fn checked_open(path: &Path, kind: OpenKind) -> io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::{
       FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    // Rust shares deletes by default. A snapshot may outlive atomic replacement.
+    // Keep lock files pinned for the full lifetime of each handle.
     if !matches!(kind, OpenKind::Configuration) {
       options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
@@ -779,19 +793,34 @@ mod tests {
 
   #[cfg(windows)]
   #[test]
-  fn snapshot_allows_atomic_config_replacement_but_pins_the_lock() {
+  fn first_writer_replaces_configuration_after_an_unlocked_snapshot_closes() {
     let home = tempfile::tempdir().unwrap();
     let store = ConfigurationStore::from_home(home.path());
     store.setup().unwrap();
-    let path = store.config_path();
-    let mut snapshot = checked_open(&path, OpenKind::Configuration).unwrap();
     let lock_path = store.directory.join("config.lock");
+    fs::remove_file(&lock_path).unwrap();
+    assert_eq!(store.snapshot().unwrap().theme(), ThemeChoice::System);
+    assert!(!lock_path.exists());
+
+    // Pause the no-lock reader after opening the file, before reading its bytes.
+    let mut snapshot = checked_open(&store.config_path(), OpenKind::Configuration).unwrap();
+    thread::scope(|scope| {
+      let writer = scope.spawn(|| store.set_theme(ThemeChoice::Dark));
+      let start = Instant::now();
+      while !lock_path.exists() {
+        assert!(start.elapsed() < LOCK_TIMEOUT);
+        thread::yield_now();
+      }
+      thread::sleep(Duration::from_millis(100));
+      let mut old = String::new();
+      snapshot.read_to_string(&mut old).unwrap();
+      assert_eq!(old, INITIAL_CONFIGURATION);
+      drop(snapshot);
+      writer.join().unwrap().unwrap();
+    });
     let _lock = checked_open(&lock_path, OpenKind::ExistingLock).unwrap();
-    assert!(fs::rename(lock_path, home.path().join("moved")).is_err());
-    stage(&store.directory).unwrap().persist(path).unwrap();
-    let mut old = String::new();
-    snapshot.read_to_string(&mut old).unwrap();
-    assert_eq!(old, INITIAL_CONFIGURATION);
+    assert!(fs::rename(&lock_path, home.path().join("moved")).is_err());
+    assert_eq!(store.snapshot().unwrap().theme(), ThemeChoice::Dark);
   }
 
   #[cfg(target_os = "linux")]
