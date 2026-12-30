@@ -27,6 +27,16 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
   $start.RedirectStandardError = $true
   $process = [System.Diagnostics.Process]::Start($start)
   try {
+    $configured = $process.StandardOutput.ReadLineAsync()
+    if (-not $configured.Wait([TimeSpan]::FromSeconds(30)) -or $configured.Result -ne 'configured') {
+      throw "Configuration setup failed before the $Mode access check"
+    }
+    $directory = Join-Path $testHome '.chillmelon'
+    $settings = @((Join-Path $directory 'config.lock'), (Join-Path $directory 'config.yaml'))
+    [AccessProbe]::Run(
+      $User.Name, $Password, $User.SID.Value, $directory, [string[]] $settings,
+      (Join-Path $Root 'control'), (Join-Path $Root 'control\file'))
+    $process.StandardInput.WriteLine('checked')
     $ready = $process.StandardOutput.ReadLineAsync()
     if (-not $ready.Wait([TimeSpan]::FromSeconds(30))) {
       throw "SQLite $Mode probe timed out before readiness"
@@ -37,14 +47,14 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
       }
       throw "SQLite $Mode probe returned an unexpected readiness line"
     }
-    $directory = Join-Path $testHome '.chillmelon'
     $database = Join-Path $directory 'operations.sqlite3'
     $suffixes = if ($Mode -eq 'wal') { @('', '-wal', '-shm') } else { @('', '-journal') }
     $files = @($suffixes | ForEach-Object { "$database$_" })
     $files += (Join-Path $directory 'operations.lock')
+    $files += $settings
     foreach ($path in $files) {
       if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Expected SQLite file not present: $path"
+        throw "Expected storage file not present: $path"
       }
     }
     [AccessProbe]::Run(
@@ -69,7 +79,13 @@ function Test-StorageAccess([string] $Root, [string] $Mode, $User, $Password) {
 function Test-ImpersonatedStore([string] $Root, $User, $Password, $Inheritance) {
   $testHome = Join-Path $Root 'impersonation'
   New-Item -ItemType Directory -Path $testHome | Out-Null
-  $acl = Get-Acl -LiteralPath $testHome
+  # Neither the runner SID nor its inherited full control is trusted while impersonating.
+  $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetOwner($administrators)
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($sid in @($system, $administrators)) {
+    $acl.AddAccessRule((New-AccessRule $sid ([System.Security.AccessControl.FileSystemRights]::FullControl) $Inheritance))
+  }
   $acl.AddAccessRule((New-AccessRule $User.SID ([System.Security.AccessControl.FileSystemRights]::FullControl) $Inheritance))
   Set-Acl -LiteralPath $testHome -AclObject $acl
 
@@ -126,9 +142,9 @@ try {
   $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
     [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
   $acl = [System.Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetOwner($current)
+  $acl.SetOwner($administrators)
   $acl.SetAccessRuleProtection($true, $false)
-  foreach ($sid in @($current, $system, $administrators)) {
+  foreach ($sid in @($system, $administrators)) {
     $acl.AddAccessRule((New-AccessRule $sid ([System.Security.AccessControl.FileSystemRights]::FullControl) $inherit))
   }
   $acl.AddAccessRule((New-AccessRule $user.SID ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute) $inherit))

@@ -1,3 +1,6 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -8,8 +11,8 @@ use std::time::Duration;
 use chillmelon_core::{
   ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
 };
+use private::tempdir;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
-use tempfile::tempdir;
 
 const WRITTEN_IDENTITY: &str = "synthetic identity written by crash fixture";
 const WRITER_READY: &str = "operation-store-crash-writer-ready";
@@ -760,7 +763,7 @@ fn writable_check_rejects_a_broad_storage_lock_acl() {
 fn malformed_configuration_prevents_database_initialisation() {
   let home = tempdir().unwrap();
   setup_home(home.path());
-  fs::write(home.path().join(".chillmelon/config.yaml"), "version: [\n").unwrap();
+  private::write_config(home.path().join(".chillmelon/config.yaml"), "version: [\n").unwrap();
   let store = OperationStore::from_home(home.path());
   assert!(matches!(
     store.initialise(ConfirmDatabaseInitialisation),
@@ -846,7 +849,7 @@ fn storage_refuses_an_ancestor_writable_by_other_users() {
 
   let parent = tempdir().unwrap();
   let home = parent.path().join("home");
-  fs::create_dir(&home).unwrap();
+  private::create_dir_all(&home).unwrap();
   setup_home(&home);
   let store = OperationStore::from_home(&home);
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
@@ -875,7 +878,7 @@ fn storage_refuses_symlinked_home_ancestors() {
 
   let parent = tempdir().unwrap();
   let home = parent.path().join("home");
-  fs::create_dir(&home).unwrap();
+  private::create_dir_all(&home).unwrap();
   setup_home(&home);
   let store = OperationStore::from_home(&home);
   store.initialise(ConfirmDatabaseInitialisation).unwrap();

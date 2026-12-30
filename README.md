@@ -147,8 +147,8 @@ Place `--` before the name if either value starts with a dash. Put options befor
 Registration requires existing configuration. It validates the game, saves its resolved path and trimmed name,
 and prints the stable UUID (`data.id` as a JSON string). Duplicate names or paths fail.
 Neither command selects a game or edits game files. Both write under `~/.chillmelon`.
-The lock coordinates ChillMelon processes. It cannot stop another local user with write access
-from replacing settings or paths. ChillMelon does not yet verify those permissions.
+The lock coordinates ChillMelon processes. Separate ownership and access checks protect configuration
+against changes by other unprivileged local users.
 
 Run `chillmelon installation discover [--json]` to scan Steam libraries without a target.
 Human output lists each installation and scan issue, or says no installations were found.
@@ -283,6 +283,8 @@ Both reject saved installation folders and their subdirectories even if game fil
 They resolve aliases and reject broken links or unresolved parent traversal.
 On Unix, new cache directories and their missing parents
 are private (0700 before umask). Existing permissions stay unchanged. Refresh does not create configuration.
+On Windows, first refresh of the default cache uses the same protected application directory as setup.
+It refuses unsafe existing application directories. Custom cache locations keep their own permissions.
 This check cannot guard against path replacement, unregistered incomplete games or hostile links.
 Use a dedicated, trusted cache directory outside the game. Refresh creates it if needed, reserves
 `catalogue.json.sequence` under `catalogue.json.lock` and requests the CVR Modding Group catalogue and separate
@@ -326,10 +328,26 @@ or unrecognised configuration is reported rather than overwritten. Saved install
 An absent saved path does not prevent adding another installation, while other path-resolution errors are
 reported.
 
-Configuration storage does not yet verify that the application directory and configuration are protected from
-replacement by another local user. An account with write access could change saved settings or installation paths;
-the advisory lock does not prevent this. Establish and test the required cross-platform protection before enabling
-game-file-changing operations.
+Configuration access rejects linked paths, extra file links and unsafe permissions. Checks cover the application
+directory, its ancestors, the YAML, the lock and staged files before writing. Setup and saves create new files in
+the checked directory. No automatic permission repair is attempted. Review any reported path and its contents
+before explicitly changing permissions. Never trust previously exposed settings solely because access now passes.
+
+- Linux checks each component without following links. Ancestors must belong to root or the effective user.
+  Writable shared ancestors require sticky protection and trusted children. The configuration directory and files
+  must belong to the effective user and deny group and other writes. Existing read access is allowed. New directories
+  and files use 0700 and 0600 respectively, subject to umask. Atomic saves install a new private file.
+- Windows holds directory handles without delete sharing through access and replacement, rejects reparse points
+  and checks each ancestor for trusted ownership and rights to delete children or change permissions.
+  Ancestors may allow shared reads or creation of siblings. TrustedInstaller is trusted on ancestors only.
+  The application directory requires a protected access list. Only the effective user, SYSTEM and Administrators
+  may have access there and on configuration files. The user needs full control, inheritable on the directory.
+
+Relative configuration paths resolve once without following links. Parent traversal (`..`) is refused.
+
+These are integrity checks for local filesystems that enforce these rules. They do not cover administrators,
+same-account processes, previously granted open handles, or permission changes during use. They do not establish
+the safety of saved game paths or enable game changes.
 
 The lossless YAML editor preserves existing comments and formatting where possible; an unsafe edit is refused.
 Close all ChillMelon processes before editing the configuration by hand: external editors may not honour its lock, and

@@ -1,3 +1,6 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 mod common;
 
 use serde_json::Value;
@@ -22,7 +25,7 @@ fn run(home: &Path, args: &[&str], code: i32) -> Value {
 
 #[test]
 fn shared_cache_and_explicit_targets() {
-  let temp = tempfile::tempdir().unwrap();
+  let temp = private::tempdir().unwrap();
   let home = temp.path();
   let app = home.join(".chillmelon");
   let yaml = app.join("config.yaml");
@@ -34,6 +37,9 @@ fn shared_cache_and_explicit_targets() {
   );
   assert!(!app.exists());
   let default = app.join("cache/catalogue");
+  let _guard = chillmelon_core::ConfigurationStore::from_home(home)
+    .prepare_catalogue_directory(&default)
+    .unwrap();
   chillmelon_core::refresh_catalogue_with_fetcher_at(
     default.join("catalogue.json"),
     std::time::UNIX_EPOCH,
@@ -45,7 +51,7 @@ fn shared_cache_and_explicit_targets() {
   run(home, &["catalogue", "details", "42"], 0);
   assert_eq!(common::snapshot(home), before);
   let custom = home.join("custom");
-  fs::write(
+  private::write_config(
     &yaml,
     format!(
       "version: 1\ninstallations: []\ncatalogue_cache_directory: '{}' # keep\n",
@@ -100,7 +106,7 @@ fn shared_cache_and_explicit_targets() {
   assert_eq!(error["error"]["code"], "invalid_directory");
   assert!(!game.join("cache").exists());
   fs::write(game.join("ChilloutVR.exe"), []).unwrap();
-  fs::write(
+  private::write_config(
     &yaml,
     "version: 1\ninstallations: []\ncatalogue_cache_directory: relative\n",
   )
@@ -137,7 +143,7 @@ fn shared_cache_and_explicit_targets() {
 #[test]
 fn first_refresh_keeps_the_application_directory_private() {
   use std::os::unix::fs::PermissionsExt;
-  let home = tempfile::tempdir().unwrap();
+  let home = private::tempdir().unwrap();
   let store = chillmelon_core::ConfigurationStore::from_home(home.path());
   let app = home.path().join(".chillmelon");
   let refresh = || {

@@ -481,13 +481,9 @@ mod tests {
 
   #[test]
   fn scan_and_switch_without_saving_or_trusting_old_results() {
-    let nonce = std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .unwrap()
-      .as_nanos();
-    let home = std::env::temp_dir().join(format!("chillmelon-gui-{}-{nonce}", std::process::id()));
-    fs::create_dir(&home).unwrap();
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     let settings = home.join(".chillmelon");
     let missing = scan(store.snapshot(), Err("offline".into()));
     assert!(missing.issues[0].contains("Settings"));
@@ -501,7 +497,8 @@ mod tests {
       fs::create_dir(path.join("ChilloutVR_Data")).unwrap();
       fs::write(path.join("ChilloutVR.exe"), []).unwrap();
     }
-    fs::create_dir(&settings).unwrap();
+    store.setup().unwrap();
+    fs::remove_file(settings.join("config.lock")).unwrap();
     let id = "11111111-1111-4111-8111-111111111111";
     let yaml = format!(
       "version: 1\nselected_installation: {id}\ninstallations:\n  - id: {id}\n    name: Main\n    path: '{}'\n  - id: 22222222-2222-4222-8222-222222222222\n    name: Broken\n    path: '{}'\n",
@@ -509,7 +506,7 @@ mod tests {
       home.join("missing").display()
     );
     let file = settings.join("config.yaml");
-    fs::write(&file, &yaml).unwrap();
+    crate::private::write_config(&file, &yaml).unwrap();
     let partial = scan(store.snapshot(), Err("offline".into()));
     assert_eq!(partial.choices.len(), 1);
     assert!(partial.steam.issues.iter().any(|s| s.contains("offline")));
@@ -602,14 +599,13 @@ mod tests {
     assert_eq!(state.selected_installation_path(), None);
     assert_eq!(fs::read_to_string(file).unwrap(), yaml);
     assert!(!settings.join("config.lock").exists());
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn setup_keeps_steam_failure_until_a_clean_scan() {
-    let home = std::env::temp_dir().join(format!("gui-offline-{}", std::process::id()));
-    fs::create_dir(&home).unwrap();
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     let failed = scan(store.snapshot(), Err("offline".into()));
     Change::Setup.apply(&store).unwrap();
     let results = Results::reload(&store, failed.steam);
@@ -626,13 +622,13 @@ mod tests {
     let _ = state.update(Message::Scanned(state.generation, saved(&store)));
     assert_eq!(state.status, Status::Empty);
     assert!(state.results.steam.issues.is_empty());
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn saves_recheck_steam_choices() {
-    let home = std::env::temp_dir().join(format!("gui-steam-{}", std::process::id()));
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     let game = home.join("Game");
     let other = home.join("Other");
     for path in [&game, &other] {
@@ -678,21 +674,20 @@ mod tests {
     results = scan(store.snapshot(), Ok(SteamDiscovery::default()));
     assert!(results.steam.issues.is_empty());
     assert!(results.issues.is_empty());
-
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn restore_prefers_remembered_alias() {
-    let home = std::env::temp_dir().join(format!("gui-alias-{}", std::process::id()));
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     let game = home.join("Game");
     fs::create_dir_all(game.join("ChilloutVR_Data")).unwrap();
     fs::write(game.join("ChilloutVR.exe"), []).unwrap();
     Change::Setup.apply(&store).unwrap();
     let id = "22222222-2222-4222-8222-222222222222";
     let alias = game.join("ChilloutVR_Data").join("..");
-    fs::write(
+    crate::private::write_config(
       home.join(".chillmelon/config.yaml"),
       format!(
         "version: 1\nselected_installation: {id}\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n  - id: {id}\n    name: Alias\n    path: '{}'\n",
@@ -709,14 +704,13 @@ mod tests {
     let _ = state.update(Message::Scanned(0, saved(&store)));
     assert_eq!(state.selected_installation_id(), Some(main));
     assert_eq!(state.selected_path, Some(game));
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn rescan_tracks_external_selection_and_removal() {
-    let home = std::env::temp_dir().join(format!("gui-rescan-{}", std::process::id()));
-    let store = ConfigurationStore::from_home(&home);
-    fs::create_dir_all(&home).unwrap();
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     store.setup().unwrap();
     let register = |name: &str| {
       let path = home.join(name);
@@ -757,21 +751,13 @@ mod tests {
     assert_eq!(state.selected_installation_id, None);
     assert_eq!(state.selected_path, None);
     assert_eq!(state.update(Message::Clear).units(), 0);
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn settings_survive_restart_and_reject_conflicts_and_bad_paths() {
-    let home = std::env::temp_dir().join(format!(
-      "gui-settings-{}-{}",
-      std::process::id(),
-      std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-    ));
-    let store = ConfigurationStore::from_home(&home);
-    fs::create_dir(&home).unwrap();
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     assert!(saved(&store).missing);
     Change::Setup.apply(&store).unwrap();
     let file = home.join(".chillmelon/config.yaml");
@@ -820,7 +806,7 @@ mod tests {
       .apply(&store)
       .unwrap();
     assert!(store.snapshot().unwrap().selected_installation().is_none());
-    fs::write(&file, "version: bad").unwrap();
+    crate::private::write_config(&file, "version: bad").unwrap();
     assert!(saved(&store).unavailable);
     assert!(Change::Setup.apply(&store).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "version: bad");
@@ -833,7 +819,6 @@ mod tests {
         .is_err()
     );
     assert!(stale.use_saved(&store).is_err());
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]

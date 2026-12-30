@@ -1,3 +1,6 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -5,8 +8,117 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use chillmelon_core::{ConfigurationError, ConfigurationStore, ConfigurationStoreError};
-use tempfile::tempdir;
+use private::tempdir;
 use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rejects_redirected_lock_and_preserves_target() {
+  let home = tempdir().unwrap();
+  let store = ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let lock = home.path().join(".chillmelon/config.lock");
+  let target = home.path().join("outside");
+  fs::remove_file(&lock).unwrap();
+  std::os::unix::fs::symlink(&target, lock).unwrap();
+  assert!(store.snapshot().is_err());
+  assert!(store.load().is_err());
+  assert!(!target.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_setup_through_a_junction() {
+  use std::os::windows::process::CommandExt;
+  let parent = tempdir().unwrap();
+  let home = parent.path().join("home");
+  let alias = parent.path().join("alias");
+  fs::create_dir(&home).unwrap();
+  assert!(
+    Command::new("cmd.exe")
+      .args(["/d", "/c"])
+      .raw_arg("mklink /J \"%TEST_ALIAS%\" \"%TEST_HOME%\"")
+      .env("TEST_ALIAS", &alias)
+      .env("TEST_HOME", &home)
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(ConfigurationStore::from_home(alias).setup().is_err());
+  assert!(!home.join(".chillmelon").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_untrusted_windows_configuration_access() {
+  for name in [
+    ".chillmelon",
+    ".chillmelon/config.yaml",
+    ".chillmelon/config.lock",
+  ] {
+    let home = tempdir().unwrap();
+    let store = ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    assert!(
+      Command::new("icacls")
+        .arg(home.path().join(name))
+        .args(["/grant", "*S-1-1-0:F"])
+        .status()
+        .unwrap()
+        .success()
+    );
+    assert!(store.snapshot().is_err());
+    assert!(store.load().is_err());
+  }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_never_follows_a_home_link() {
+  let home = tempdir().unwrap();
+  let alias = home.path().join("alias");
+  std::os::unix::fs::symlink(home.path(), &alias).unwrap();
+  assert!(ConfigurationStore::from_home(alias).setup().is_err());
+  assert!(!home.path().join(".chillmelon").exists());
+}
+
+#[test]
+fn refuses_extra_links_to_settings_or_lock() {
+  for name in ["config.yaml", "config.lock"] {
+    let home = tempdir().unwrap();
+    let store = ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let file = home.path().join(".chillmelon").join(name);
+    let other = home.path().join("other");
+    fs::hard_link(&file, &other).unwrap();
+    assert!(store.snapshot().is_err());
+    assert!(store.load().is_err());
+    assert!(store.set_theme(chillmelon_core::ThemeChoice::Dark).is_err());
+    fs::remove_file(other).unwrap();
+    store.load().unwrap();
+  }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn refuses_writable_paths_without_repairing_them() {
+  use std::os::unix::fs::PermissionsExt;
+  for name in [
+    "",
+    ".chillmelon",
+    ".chillmelon/config.yaml",
+    ".chillmelon/config.lock",
+  ] {
+    let home = tempdir().unwrap();
+    let store = ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let file = home.path().join(name);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(store.snapshot().is_err());
+    assert!(store.set_theme(chillmelon_core::ThemeChoice::Dark).is_err());
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o777);
+  }
+}
 
 fn game(path: &Path) {
   fs::create_dir_all(path.join("ChilloutVR_Data")).unwrap();
@@ -115,7 +227,7 @@ fn adding_and_selecting_installations_validates_and_preserves_comments() {
   let store = ConfigurationStore::from_home(home.path());
   store.setup().unwrap();
   let path = home.path().join(".chillmelon/config.yaml");
-  fs::write(&path, "# top comment\nversion: 1  # version comment\ninstallations: [] # games\nselected_installation: null # choice\n# trailing comment\n").unwrap();
+  private::write_config(&path, "# top comment\nversion: 1  # version comment\ninstallations: [] # games\nselected_installation: null # choice\n# trailing comment\n").unwrap();
   store.set_theme(chillmelon_core::ThemeChoice::Dark).unwrap();
   let first = home.path().join("game # 'one'");
   let second = home.path().join("game two");
@@ -284,7 +396,7 @@ fn refuses_to_update_unrecognised_or_malformed_configuration() {
     "version: 1\ninstallations: []\nunknown: true\n",
     "version: [\n",
   ] {
-    fs::write(&path, text).unwrap();
+    private::write_config(&path, text).unwrap();
     assert!(store.add_installation("Example", &game_path).is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
   }
@@ -490,7 +602,7 @@ fn theme_survives_installation_edits_and_protects_invalid_settings() {
     assert_eq!(config.selected_installation(), Some(id));
   }
   let bad = "version: 1\ninstallations: []\ntheme: invalid\n";
-  fs::write(&path, bad).unwrap();
+  private::write_config(&path, bad).unwrap();
   assert!(store.set_theme(ThemeChoice::Light).is_err());
   assert_eq!(fs::read_to_string(path).unwrap(), bad);
 }

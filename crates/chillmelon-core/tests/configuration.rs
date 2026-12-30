@@ -1,7 +1,148 @@
 use std::fs;
 
 use chillmelon_core::{ConfigurationError, load_configuration};
+#[cfg(not(unix))]
 use tempfile::tempdir;
+
+#[cfg(unix)]
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+  use std::os::unix::fs::PermissionsExt;
+  tempfile::Builder::new()
+    .permissions(fs::Permissions::from_mode(0o700))
+    .tempdir()
+}
+
+#[test]
+fn relative_configuration_uses_the_original_home() {
+  if std::env::var_os("CM_RELATIVE_CHILD").is_none() {
+    let home = tempdir().unwrap();
+    assert!(
+      std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "relative_configuration_uses_the_original_home"])
+        .current_dir(home.path())
+        .env("CM_RELATIVE_CHILD", "1")
+        .status()
+        .unwrap()
+        .success()
+    );
+    return;
+  }
+  use chillmelon_core::ConfigurationStore;
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create("nested").unwrap();
+  }
+  #[cfg(not(unix))]
+  fs::create_dir("nested").unwrap();
+  let dot = ConfigurationStore::from_home(".");
+  let nested = ConfigurationStore::from_home("nested");
+  std::env::set_current_dir("nested").unwrap();
+  dot.setup().unwrap();
+  nested.setup().unwrap();
+  dot.load().unwrap();
+  nested.snapshot().unwrap();
+  load_configuration("./.chillmelon/config.yaml").unwrap();
+  assert!(matches!(ConfigurationStore::from_home("missing/..").load(),
+    Err(chillmelon_core::ConfigurationStoreError::Configuration(ConfigurationError::Io { source, .. }))
+      if source.kind() == std::io::ErrorKind::InvalidInput));
+}
+
+#[test]
+fn rejects_parent_traversal_before_resolving_a_missing_component() {
+  assert!(
+    matches!(load_configuration("missing/../.chillmelon/config.yaml"),
+    Err(ConfigurationError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidInput)
+  );
+}
+
+#[test]
+fn direct_load_rejects_extra_links() {
+  let home = tempdir().unwrap();
+  chillmelon_core::ConfigurationStore::from_home(home.path())
+    .setup()
+    .unwrap();
+  let path = home.path().join(".chillmelon/config.yaml");
+  fs::hard_link(&path, home.path().join("extra")).unwrap();
+  assert!(matches!(
+    load_configuration(&path),
+    Err(ConfigurationError::Io { .. })
+  ));
+  #[cfg(unix)]
+  {
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(home.path().join("extra"), &path).unwrap();
+    assert!(matches!(
+      load_configuration(path),
+      Err(ConfigurationError::Io { .. })
+    ));
+  }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_load_rejects_writable_file_or_parent() {
+  use std::os::unix::fs::PermissionsExt;
+  for name in ["config.yaml", ""] {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    fs::write(&path, configuration("one", "two", SECOND)).unwrap();
+    fs::set_permissions(dir.path().join(name), fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(
+      load_configuration(path),
+      Err(ConfigurationError::Io { .. })
+    ));
+  }
+}
+
+#[cfg(windows)]
+#[test]
+fn rejects_inherited_application_permissions_without_repair() {
+  let home = tempdir().unwrap();
+  let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+  store.setup().unwrap();
+  let app = home.path().join(".chillmelon");
+  assert!(
+    std::process::Command::new("icacls")
+      .arg(&app)
+      .arg("/inheritance:e")
+      .status()
+      .unwrap()
+      .success()
+  );
+  assert!(store.load().is_err());
+  assert!(load_configuration(app.join("config.yaml")).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn direct_load_rechecks_windows_permissions_between_calls() {
+  for (name, rights) in [
+    (".", "(DC)"),
+    (".", "(WDAC)"),
+    (".", "(DE)"),
+    (".", "(WO)"),
+    (".chillmelon", "W"),
+    (".chillmelon/config.yaml", "W"),
+  ] {
+    let home = tempdir().unwrap();
+    let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let path = home.path().join(".chillmelon/config.yaml");
+    load_configuration(&path).unwrap();
+    assert!(
+      std::process::Command::new("icacls")
+        .arg(home.path().join(name))
+        .arg("/grant")
+        .arg(format!("*S-1-1-0:{rights}"))
+        .status()
+        .unwrap()
+        .success()
+    );
+    assert!(load_configuration(&path).is_err());
+    assert!(store.snapshot().is_err());
+  }
+}
 
 const FIRST: &str = "550e8400-e29b-41d4-a716-446655440000";
 const SECOND: &str = "550e8400-e29b-41d4-a716-446655440001";
@@ -20,12 +161,38 @@ fn configuration(first: &str, second: &str, second_id: &str) -> String {
   )
 }
 
+fn write_fixture(path: &std::path::Path, source: &str) {
+  use std::io::Write;
+  let mut options = fs::OpenOptions::new();
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+  }
+  options
+    .create(true)
+    .truncate(true)
+    .write(true)
+    .open(path)
+    .unwrap()
+    .write_all(source.as_bytes())
+    .unwrap();
+}
+
 #[test]
 fn loads_installations_and_trims_display_names_without_changing_the_file() {
   let temp = tempdir().unwrap();
   let path = temp.path().join("config.yaml");
   let source = configuration(" Main ", "Secondary", SECOND);
-  fs::write(&path, &source).unwrap();
+  write_fixture(&path, &source);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+      fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+      0o600
+    );
+  }
   let config = load_configuration(&path).unwrap();
   assert_eq!(config.installations().len(), 2);
   assert_eq!(config.installations()[0].name(), "Main");
@@ -67,7 +234,7 @@ fn rejects_duplicate_ids_and_case_folded_names() {
       "empty installation name",
     ),
   ] {
-    fs::write(&path, &source).unwrap();
+    write_fixture(&path, &source);
     let error = load_configuration(&path).unwrap_err();
     assert!(error.to_string().contains(expected), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
@@ -101,7 +268,7 @@ fn rejects_unknown_fields_invalid_ids_and_dangling_selection() {
       "empty",
     ),
   ] {
-    fs::write(&path, &source).unwrap();
+    write_fixture(&path, &source);
     let error = load_configuration(&path).unwrap_err();
     assert!(error.to_string().contains(expected), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
@@ -114,7 +281,7 @@ fn rejects_relative_saved_paths_without_changing_configuration() {
   let path = temp.path().join("config.yaml");
   for relative in ["game", "../game"] {
     let source = configuration("one", "two", SECOND).replace(FIRST_PATH, relative);
-    fs::write(&path, &source).unwrap();
+    write_fixture(&path, &source);
     let error = load_configuration(&path).unwrap_err();
     assert!(error.to_string().contains("absolute"), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
@@ -126,7 +293,7 @@ fn reports_unsupported_version_even_when_future_fields_are_present() {
   let temp = tempdir().unwrap();
   let path = temp.path().join("config.yaml");
   let source = "version: 2\nfuture_setting: true\n";
-  fs::write(&path, source).unwrap();
+  write_fixture(&path, source);
   let error = load_configuration(&path).unwrap_err();
   assert!(matches!(
     error,
@@ -139,11 +306,11 @@ fn reports_unsupported_version_even_when_future_fields_are_present() {
 fn accepts_an_empty_unselected_configuration_and_rejects_malformed_yaml() {
   let temp = tempdir().unwrap();
   let path = temp.path().join("config.yaml");
-  fs::write(&path, "version: 1\ninstallations: []\n").unwrap();
+  write_fixture(&path, "version: 1\ninstallations: []\n");
   let config = load_configuration(&path).unwrap();
   assert!(config.installations().is_empty());
   assert!(config.selected_installation().is_none());
-  fs::write(&path, "version: [\n").unwrap();
+  write_fixture(&path, "version: [\n");
   assert!(load_configuration(&path).is_err());
   assert_eq!(fs::read_to_string(path).unwrap(), "version: [\n");
 }
@@ -156,7 +323,7 @@ fn rejects_ambiguous_documents_without_changing_them() {
     "version: 1\nversion: 2\ninstallations: []\n",
     "version: 1\ninstallations: []\n---\nversion: 2\ninstallations: []\n",
   ] {
-    fs::write(&path, source).unwrap();
+    write_fixture(&path, source);
     assert!(load_configuration(&path).is_err(), "accepted {source}");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
   }
