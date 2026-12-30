@@ -3,13 +3,49 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[test]
+fn relative_cache_override_works_outside_the_default_home() {
+  if std::env::var_os("CM_RELATIVE_CACHE_CHILD").is_none() {
+    let cwd = tempfile::tempdir().unwrap();
+    assert!(
+      std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+          "--exact",
+          "relative_cache_override_works_outside_the_default_home"
+        ])
+        .current_dir(cwd.path())
+        .env("CM_RELATIVE_CACHE_CHILD", "1")
+        .status()
+        .unwrap()
+        .success()
+    );
+    return;
+  }
+  let home = tempfile::tempdir().unwrap();
+  let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+  let dir = Path::new(".chillmelon/cache/catalogue");
+  let guard = store.prepare_catalogue_directory(dir).unwrap();
+  assert!(guard.is_empty());
+  let path = dir.join("catalogue.json");
+  let result =
+    refresh_catalogue_with_fetcher_at(&path, test_time(1), |_| Ok(fixture("catalogue-valid.json")));
+  assert!(matches!(result.catalogue, CatalogueRefreshState::Fresh(_)));
+  assert!(path.is_file());
+  assert!(!home.path().join(".chillmelon").exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn first_refresh_protects_default_storage_and_refuses_unsafe_reuse() {
   let home = tempfile::tempdir().unwrap();
   let store = chillmelon_core::ConfigurationStore::from_home(home.path());
-  let path = store.catalogue_directory(None).join("catalogue.json");
+  let path = home
+    .path()
+    .join(".ChillMelon/Cache/Catalogue/catalogue.json");
   let refresh = |path: &Path| {
+    let _guard = store
+      .prepare_catalogue_directory(path.parent().unwrap())
+      .unwrap();
     refresh_catalogue_with_fetcher_at(path, test_time(1), |_| Ok(fixture("catalogue-valid.json")))
       .catalogue
   };
@@ -24,8 +60,29 @@ fn first_refresh_protects_default_storage_and_refuses_unsafe_reuse() {
       .unwrap()
       .success()
   );
+  let shared = home.path().join("custom/.chillmelon");
+  fs::create_dir_all(&shared).unwrap();
+  assert!(
+    std::process::Command::new("icacls")
+      .arg(&shared)
+      .args(["/grant", "*S-1-1-0:W"])
+      .status()
+      .unwrap()
+      .success()
+  );
+  for root in ["custom", "missing/parent"] {
+    let custom = home
+      .path()
+      .join(root)
+      .join(".chillmelon/cache/catalogue/catalogue.json");
+    assert!(matches!(refresh(&custom), CatalogueRefreshState::Fresh(_)));
+  }
   let before = fs::read(&path).unwrap();
-  assert!(!matches!(refresh(&path), CatalogueRefreshState::Fresh(_)));
+  assert!(
+    store
+      .prepare_catalogue_directory(path.parent().unwrap())
+      .is_err()
+  );
   assert_eq!(before, fs::read(path).unwrap());
   assert!(matches!(
     refresh(&home.path().join("custom/catalogue.json")),

@@ -34,6 +34,9 @@ fn shared_cache_and_explicit_targets() {
   );
   assert!(!app.exists());
   let default = app.join("cache/catalogue");
+  let _guard = chillmelon_core::ConfigurationStore::from_home(home)
+    .prepare_catalogue_directory(&default)
+    .unwrap();
   chillmelon_core::refresh_catalogue_with_fetcher_at(
     default.join("catalogue.json"),
     std::time::UNIX_EPOCH,

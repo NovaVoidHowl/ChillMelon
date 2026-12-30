@@ -219,7 +219,7 @@ impl ConfigurationStore {
   pub fn snapshot(&self) -> Result<Configuration, ConfigurationStoreError> {
     let _directory = self.require_configuration()?;
     let path = self.directory.join("config.lock");
-    let _lock = match checked_open(&path, false) {
+    let _lock = match checked_open(&path, OpenKind::ExistingLock) {
       Ok(file) => Some(
         lock_file(file, false).map_err(|source| ConfigurationStoreError::Lock { path, source })?,
       ),
@@ -235,6 +235,28 @@ impl ConfigurationStore {
       .and_then(Configuration::catalogue_cache_directory)
       .map(Path::to_owned)
       .unwrap_or_else(|| self.directory.join("cache/catalogue"))
+  }
+
+  /// Protect the Windows application directory before the first default refresh.
+  /// Keep the returned handles alive until the refresh finishes.
+  pub fn prepare_catalogue_directory(
+    &self,
+    directory: &Path,
+  ) -> Result<Vec<File>, ConfigurationStoreError> {
+    #[cfg(windows)]
+    {
+      let actual = std::path::absolute(directory)
+        .map_err(|source| io_error("cannot resolve cache directory", directory, source))?;
+      let default = self.catalogue_directory(None);
+      if Path::new(&actual.as_os_str().to_ascii_lowercase())
+        == Path::new(&default.as_os_str().to_ascii_lowercase())
+      {
+        return self.prepare_directory();
+      }
+    }
+    #[cfg(not(windows))]
+    let _ = directory;
+    Ok(Vec::new())
   }
 
   /// Add a user-chosen, validated game directory and return its new stable ID.
@@ -601,7 +623,14 @@ fn check_file(file: &File, path: &Path) -> io::Result<()> {
   Ok(())
 }
 
-fn checked_open(path: &Path, create_lock: bool) -> io::Result<File> {
+enum OpenKind {
+  Configuration,
+  ExistingLock,
+  CreateLock,
+}
+
+fn checked_open(path: &Path, kind: OpenKind) -> io::Result<File> {
+  let create_lock = matches!(kind, OpenKind::CreateLock);
   let mut options = OpenOptions::new();
   options.read(true).write(create_lock).create(create_lock);
   #[cfg(target_os = "linux")]
@@ -618,9 +647,11 @@ fn checked_open(path: &Path, create_lock: bool) -> io::Result<File> {
     use windows_sys::Win32::Storage::FileSystem::{
       FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    options
-      .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-      .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    // Rust shares deletes by default. A snapshot may outlive atomic replacement.
+    if !matches!(kind, OpenKind::Configuration) {
+      options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
   }
   let file = options.open(path)?;
   check_file(&file, path)?;
@@ -629,7 +660,7 @@ fn checked_open(path: &Path, create_lock: bool) -> io::Result<File> {
 
 pub(crate) fn read_checked(path: &Path) -> io::Result<String> {
   let mut contents = String::new();
-  checked_open(path, false)?.read_to_string(&mut contents)?;
+  checked_open(path, OpenKind::Configuration)?.read_to_string(&mut contents)?;
   Ok(contents)
 }
 
@@ -640,7 +671,7 @@ fn stage(directory: &Path) -> io::Result<tempfile::NamedTempFile> {
 }
 
 pub(crate) fn acquire_lock(directory: &Path, exclusive: bool) -> io::Result<File> {
-  let file = checked_open(&directory.join("config.lock"), true)?;
+  let file = checked_open(&directory.join("config.lock"), OpenKind::CreateLock)?;
   lock_file(file, exclusive)
 }
 
@@ -745,6 +776,23 @@ fn hide_directory(path: &Path) -> Result<(), ConfigurationStoreError> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(windows)]
+  #[test]
+  fn snapshot_allows_atomic_config_replacement_but_pins_the_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let store = ConfigurationStore::from_home(home.path());
+    store.setup().unwrap();
+    let path = store.config_path();
+    let mut snapshot = checked_open(&path, OpenKind::Configuration).unwrap();
+    let lock_path = store.directory.join("config.lock");
+    let _lock = checked_open(&lock_path, OpenKind::ExistingLock).unwrap();
+    assert!(fs::rename(lock_path, home.path().join("moved")).is_err());
+    stage(&store.directory).unwrap().persist(path).unwrap();
+    let mut old = String::new();
+    snapshot.read_to_string(&mut old).unwrap();
+    assert_eq!(old, INITIAL_CONFIGURATION);
+  }
 
   #[cfg(target_os = "linux")]
   #[test]

@@ -73,6 +73,9 @@ fn refresh(
   fetch: impl FnOnce(&Path) -> CatalogueRefreshOutcome,
 ) -> Result<LoadedCatalogue, RefreshFailure> {
   let dir = directory(store, true)?;
+  let _guard = store
+    .prepare_catalogue_directory(&dir)
+    .map_err(|error| error.to_string())?;
   let result = fetch(&dir.join("catalogue.json"));
   let (flags, flag_status) = match result.flags {
     FlagListRefreshState::Fresh(flags) => (flags, "Flags fresh".to_owned()),
