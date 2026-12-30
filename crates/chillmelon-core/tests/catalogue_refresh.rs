@@ -39,6 +39,34 @@ fn relative_cache_override_works_outside_the_default_home() {
 
 #[cfg(windows)]
 #[test]
+fn first_refresh_protects_only_the_application_tree() {
+  for cache in [
+    ".chillmelon",
+    ".chillmelon/custom",
+    ".chillmelon/custom/deep",
+    ".chillmelon-old",
+    "outside",
+  ] {
+    let home = private::tempdir().unwrap();
+    let store = chillmelon_core::ConfigurationStore::from_home(home.path());
+    let dir = home.path().join(cache);
+    let inside = Path::new(cache).starts_with(".chillmelon");
+    {
+      let guard = store.prepare_catalogue_directory(&dir).unwrap();
+      assert_eq!(!guard.is_empty(), inside);
+      let result =
+        refresh_catalogue_with_fetcher_at(dir.join("catalogue.json"), test_time(1), |_| {
+          Ok(fixture("catalogue-valid.json"))
+        });
+      assert!(matches!(result.catalogue, CatalogueRefreshState::Fresh(_)));
+    }
+    assert_eq!(home.path().join(".chillmelon").exists(), inside);
+    store.setup().unwrap();
+  }
+}
+
+#[cfg(windows)]
+#[test]
 fn first_refresh_protects_default_across_drive_prefixes() {
   for verbatim_home in [false, true] {
     let home = private::tempdir().unwrap();

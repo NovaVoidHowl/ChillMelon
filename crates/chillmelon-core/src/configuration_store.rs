@@ -148,12 +148,12 @@ pub(crate) fn absolute_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn same_cache_path(actual: &Path, default: &Path) -> bool {
+fn cache_in_directory(actual: &Path, directory: &Path) -> bool {
   use std::path::{Component, Prefix};
 
   // Compare only. Keep the original paths for all storage and reparse checks.
   let mut left = actual.components();
-  let mut right = default.components();
+  let mut right = directory.components();
   let same_prefix = match (left.next(), right.next()) {
     (Some(Component::Prefix(a)), Some(Component::Prefix(b))) => match (a.kind(), b.kind()) {
       (Prefix::Disk(x) | Prefix::VerbatimDisk(x), Prefix::Disk(y) | Prefix::VerbatimDisk(y)) => {
@@ -167,8 +167,12 @@ fn same_cache_path(actual: &Path, default: &Path) -> bool {
     },
     _ => false,
   };
-  let folded = |part: Component<'_>| part.as_os_str().to_ascii_lowercase();
-  same_prefix && left.map(folded).eq(right.map(folded))
+  same_prefix
+    && right.all(|part| {
+      left
+        .next()
+        .is_some_and(|candidate| candidate.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+    })
 }
 
 impl ConfigurationStore {
@@ -261,7 +265,7 @@ impl ConfigurationStore {
       .unwrap_or_else(|| self.directory.join("cache/catalogue"))
   }
 
-  /// Protect the Windows application directory before the first default refresh.
+  /// Protect the Windows application directory before refreshing a cache in its tree.
   /// Keep the returned handles alive until the refresh finishes.
   pub fn prepare_catalogue_directory(
     &self,
@@ -271,8 +275,7 @@ impl ConfigurationStore {
     {
       let actual = std::path::absolute(directory)
         .map_err(|source| io_error("cannot resolve cache directory", directory, source))?;
-      let default = self.catalogue_directory(None);
-      if same_cache_path(&actual, &default) {
+      if cache_in_directory(&actual, &self.directory) {
         return self.prepare_directory();
       }
     }
@@ -818,9 +821,11 @@ mod tests {
   fn cache_prefix_aliases_keep_distinct_roots_and_namespaces_apart() {
     let ordinary = Path::new(r"\\server\share\Cache");
     let verbatim = Path::new(r"\\?\UNC\SERVER\share\cache");
-    assert!(same_cache_path(ordinary, verbatim));
-    assert!(same_cache_path(verbatim, ordinary));
-    assert!(!same_cache_path(
+    assert!(cache_in_directory(ordinary, verbatim));
+    assert!(cache_in_directory(verbatim, ordinary));
+    assert!(cache_in_directory(&verbatim.join("custom"), ordinary));
+    assert!(!cache_in_directory(ordinary, &verbatim.join("custom")));
+    assert!(!cache_in_directory(
       ordinary,
       Path::new(r"\\?\UNC\server\other\cache")
     ));
@@ -831,7 +836,7 @@ mod tests {
       r"\\?\C:\other\cache",
       r"\\?\Volume{abc}\cache",
     ] {
-      assert!(!same_cache_path(drive, Path::new(other)));
+      assert!(!cache_in_directory(drive, Path::new(other)));
     }
   }
 
