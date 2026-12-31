@@ -1,0 +1,142 @@
+# Operation store qualification
+
+Proposal for review against [ADR 0023](adr/0023-sqlite-durability-and-interrupted-transaction-recovery.md).
+That ADR remains proposed. No profile qualifies here. Keep sensitive records and game changes disabled.
+Defer automated recovery of the original database even after storage qualification.
+
+## Verified baseline at 45f18518
+
+[ADR 0021](adr/0021-configuration-and-operation-storage.md) assigns settings to YAML and operations to SQLite.
+[ADR 0022](adr/0022-operation-storage-and-recovery-coordination.md) requires explicit setup, protected access
+and separate installation locks for future operations.
+
+- The [store](../crates/chillmelon-core/src/operation_store.rs) stages version 1 with only `storage_identity`.
+  It closes SQLite, syncs the file and publishes without replacement. No explicit parent sync follows publication.
+  Writers check `temp_store=MEMORY`. Production code does not pin journal mode or synchronous level.
+- `validate` and `check_writable` reject existing sidecars and WAL headers before SQLite access. The latter
+  checks identity and integrity read-only, checks sidecars again and tests writable access. Neither establishes
+  exact schema or fresh history. The exclusive `operations.lock` waits up to ten seconds and covers close.
+  A returned check grants no future access.
+- In the [tests](../crates/chillmelon-core/tests/operation_store.rs), `worker_writes_before_termination`
+  uses DELETE and FULL. It flushes dirty pages before signalling. The hot-journal test checks pending bytes
+  in the main file, preservation on refusal and the old identity after SQLite rollback on a copy.
+  The committed control retains the new identity after process death.
+- ADR 0023 records Linux observations from `compare_paired_and_swapped_hot_journals` and
+  `observe_stale_journal_after_a_newer_commit`. Swapped copies returned the other identity. A stale journal
+  from the same database undid a newer commit. Integrity passed. These are recorded examples, not portable
+  assertions. Neither identity nor integrity proves a journal belongs to the interrupted transaction.
+
+## Recommendations requiring owner approval
+
+No approvals are implied. Review each policy separately before adopting it.
+
+### Clean writers and inspection
+
+Prefer one database with `journal_mode=DELETE` and `synchronous=EXTRA`. The exclusive lock limits WAL's reader
+benefit. DELETE normally leaves no journal. PERSIST and TRUNCATE require rules for surviving journals. WAL needs
+checkpoint, snapshot and sidecar recovery rules. Reject weaker settings and silent fallback.
+
+1. Require external SQLite clients, including browsers, closed throughout live access. Offer only a protected
+  consistent snapshot of a healthy store for inspection. An idle client can act after a successful lock.
+  Confirmation cannot prove exclusion. If exclusion is doubtful, stop. On BUSY, sharing violations, timeout
+  or changed files, report contention and repeat preflight only on a fresh bounded attempt.
+2. Under the storage lock and path guards, check the volume, files, links, ownership and permissions before
+  pager access. Refuse unexpected staging, journals, WAL, SHM, super-journals or WAL headers. Preserve the set,
+  including orphans. Never convert a suspect store or open it to see whether SQLite will roll back.
+3. On every clean writer including setup and migration, set and read back `delete` and `3` outside transactions.
+  Verify memory temp storage, foreign keys on, trusted schema off and defensive mode on. Refuse mismatches.
+  Allow only typed, bound statements and separately reviewed migrations. Prohibit extensions and ATTACH.
+  Check application ID, version, exact expected schema, integrity and foreign keys on existing stores.
+4. Verify live artefacts, commit, check close and inspect remaining files under guard. Require the profile's
+  persistence barriers before acknowledging. Stop on unexplained remnants. Keep originals unchanged during
+  diagnosis. Only after separate approval capture a quiescent complete set privately, sync and verify it,
+  then investigate a disposable duplicate. Never promote it. Stop at quota and retain unresolved evidence
+  unless the user explicitly approves deletion after warning. Deletion cannot clear a block.
+
+### Unknown outcomes and lost history
+
+Take installation and resource locks in deterministic order, then YAML when needed, then short storage locks.
+Never wait for another lock inside a write transaction. Hold resource locks through durable final status.
+A busy installation lock leaves liveness unresolved. Once acquired, re-read unfinished work for review.
+
+Atomically consume the plan and record its operation. Persist stable plan, operation and step IDs, intended
+effect and prior evidence before any effect. Persist and verify each effect before recording progress.
+On a lost reply or write, sync, commit, rollback or close error, stop dependent work. Preserve evidence.
+Reinspect under fresh ordered guards, without creating a store. Apply the history check before trusting rows.
+
+| Finding | Permitted outcome |
+| --- | --- |
+| Current history, matching committed step | Report only the recorded state. Compare manifests, backups and targets before any further work. Return a retained terminal result once verified. |
+| Absent step | Consider a fresh database attempt only with proven current history, valid authority and proof of no effect. Never replay an external change from absence. Reject expired or consumed plans even after result cleanup. |
+| Conflicting evidence, inaccessible store or uncertain effect | Preserve the block across restarts. Require review. Never infer success or roll back blindly. |
+
+Reserve new setup for confirmed first use. For existing installations require an independently protected
+generation and progress witness outside the store's restore domain. Compare on each restart and before use.
+A generation alone misses same-generation rollback. A co-restored witness can agree falsely. Treat missing,
+foreign, corrupt, newer, replaced, regressed or unverifiable history as unsafe. Block every possibly affected
+installation, all if scope is unknown. Fail closed even when SQLite cannot save a block.
+
+Require a loss warning and explicit consent before empty replacement. Preserve remnants. Neither replacement,
+acknowledgement nor imported legacy records authorise work. Require reviewed reconciliation of every intent,
+backup and actual target, durable recording and a fresh restart check before clearing any block. Without
+trustworthy evidence keep it blocked.
+
+## Qualification procedure before sensitive records
+
+Run each candidate independently on disposable native systems with synthetic homes. Exclude network, synced,
+removable, redirected and unknown paths. Refuse unverified profiles. Test profile detection against aliases
+and mount changes. Record assumptions that software cannot check. No result transfers between profiles.
+
+1. Record revision, SQLite build and VFS, OS, filesystem options, device, controller, firmware, cache and flush
+  settings. Keep expected old and new inventories and acknowledgement receipts on an independent observer.
+  Run `cargo test -p chillmelon-core --test operation_store -- --nocapture` and
+  `cargo test -p chillmelon-core --lib operation_store`. Repeat with a future instrumented candidate writer.
+  Record actual pragma values. The existing FULL fixture alone cannot qualify EXTRA.
+2. Exercise setup, each migration and normal writes. Reject wrong schemas, unknown versions, invalid references
+  and disallowed SQL. Race writers, duplicate plans and lock-holder death. Hold an external transaction, then
+  try an idle client that starts mid-check. Verify bounded refusal on detected conflicts. Compare names and
+  bytes before and after refusals for orphan, cold, truncated, stale, swapped and WAL fixtures, including
+  WAL headers without sidecars. Require unchanged evidence.
+3. Inject short writes, full disk, denied opens, failed sync, close and rollback on both sides of commit and
+  publication. Drop replies. Restore an older valid same-generation store, lose the witness, restore both
+  together and replace with an empty store. Restart twice. Require no false acknowledgement, duplicate effect
+  or lost block. Fail if indistinguishable restores can silently authorise work.
+4. Pause a child before journal creation, after journal sync and main-page overwrite, after commit before reply
+  and after acknowledgement. Kill without cleanup. Verify lock release, old state before change, untouched hot
+  evidence on ordinary access and complete new state after commit. Prove overwrite from pending bytes.
+  On a matched disposable copy require exactly the old state after rollback. Interrupt copy rollback and repeat
+  safely. Process death leaves system caches alive.
+5. Separately cut power on a controlled disposable storage path around journal sync, main sync, unlink,
+  directory updates, rollback flushes on copies and staged publication. Reboot and inventory before pager access.
+  Require every acknowledged transition to survive, including published names. Allow only complete old or new
+  states at uncertain commit boundaries after matched-copy assessment. Block ambiguous outcomes. A VM reset
+  with surviving host caches covers only that reset. Require device interruption or equivalent documented
+  cache guarantees for device claims. Fault injection alone cannot qualify power loss.
+
+### Platform-specific runs
+
+- **Native Linux, local ext4.** Use SIGKILL. Exercise effective ownership, mode 0700, permissive umask,
+  sticky ancestors, hard links, symlinks and path swaps. Trace file sync, unlink and parent directory fsync
+  through publication and finalisation. ADR 0023 notes that Unix SQLite can tolerate a failed directory open.
+  Force that failure. Require a checked persistence barrier or block the profile.
+- **Native Windows, local NTFS.** Use TerminateProcess. Extend the
+  [access probe](../tests/windows-effective-access/validate.ps1) across inherited and explicit DACLs,
+  impersonation, junctions, reparse points and delete-sharing conflicts through close. Trace FlushFileBuffers,
+  publication and journal deletion. ADR 0023 reports that winDelete ignores syncDir. Require documented
+  metadata guarantees and reset evidence or qualify another finalisation scheme separately.
+- On both, prove authorised access and deny a second unprivileged account read, write and replacement of
+  the database, lock, live sidecars, staging, temporary files, snapshots and evidence from creation to disposal.
+  Check logs for leaks. Same-user malicious code and administrators are outside this protection boundary.
+
+### Release evidence and open questions
+
+For each fault point retain the trigger trace, repeated run count, surviving caches, expected and observed
+inventories, permissions, diagnostics, restart results and reviewer verdict. Require all rows to pass per
+profile. Missing evidence, a privacy leak, lost acknowledgement data or unsafe continuation blocks release.
+Repeat affected runs after build, VFS, filesystem or hardware changes.
+
+Owners still need to choose the witness and its crash ordering, evidence location and retention limits,
+proof needed to clear a history gap, how to enforce client exclusion and which volume guarantees to accept.
+Keep unsupported cases blocked pending those decisions. Original recovery needs separate transaction-specific
+pairing evidence and review. Game changes also need the [whole-plan safeguards](backup-and-recovery.md)
+and [ADR 0009](adr/0009-backup-and-recovery.md), including durable backups and tested interrupted rollback.
