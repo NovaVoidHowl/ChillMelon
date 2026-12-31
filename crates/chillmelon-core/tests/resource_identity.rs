@@ -131,6 +131,50 @@ fn aliases_and_dangling_links_are_never_free_slots() {
 
 #[cfg(windows)]
 #[test]
+fn missing_leaf_and_missing_ancestor_are_distinct() {
+  use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+
+  let home = private::tempdir().unwrap();
+  let root = home.path();
+  private::create_dir_all(root.join("Game")).unwrap();
+  let open = fixture_options();
+
+  for (parent, relative) in [
+    (root.to_owned(), "Stage/a"),
+    (root.join("Game"), "Game/Stage/new"),
+  ] {
+    // The walk opens Stage under a known parent and stops there. A single
+    // open of the full path cannot prove which ancestor is missing.
+    let (id, _) = identity(&open.open(&parent).unwrap()).unwrap();
+    let leaf = open.open(parent.join("Stage")).unwrap_err();
+    assert_eq!(leaf.raw_os_error(), Some(ERROR_FILE_NOT_FOUND as i32));
+    let keys = observe(root, relative).unwrap();
+    assert!(
+      matches!(keys.last(), Some((Key::Slot(owner, name), true)) if *owner == id && name == "STAGE")
+    );
+
+    let ancestor = open.open(root.join(relative)).unwrap_err();
+    assert_eq!(ancestor.raw_os_error(), Some(ERROR_PATH_NOT_FOUND as i32));
+    assert!(matches!(
+      classify_component_open(Err(ancestor)),
+      Err(Unknown)
+    ));
+  }
+}
+
+#[cfg(windows)]
+#[test]
+fn access_and_sharing_errors_are_not_absence() {
+  use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+
+  for code in [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION] {
+    let error = std::io::Error::from_raw_os_error(code as i32);
+    assert!(matches!(classify_component_open(Err(error)), Err(Unknown)));
+  }
+}
+
+#[cfg(windows)]
+#[test]
 fn sharing_violation_is_not_absence() {
   use std::os::windows::fs::OpenOptionsExt;
 
@@ -214,12 +258,34 @@ fn identity(file: &fs::File) -> Result<(Object, u32), Outcome> {
 }
 
 #[cfg(windows)]
-fn observe(root: &Path, relative: &str) -> Snapshot {
-  use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-  use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+fn fixture_options() -> fs::OpenOptions {
+  use std::os::windows::fs::OpenOptionsExt;
   use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
   };
+
+  let mut open = fs::OpenOptions::new();
+  open
+    .read(true)
+    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+  open
+}
+
+#[cfg(windows)]
+fn classify_component_open(result: std::io::Result<fs::File>) -> Result<Option<fs::File>, Outcome> {
+  use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
+  match result {
+    Ok(file) => Ok(Some(file)),
+    Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => Ok(None),
+    Err(_) => Err(Unknown),
+  }
+}
+
+#[cfg(windows)]
+fn observe(root: &Path, relative: &str) -> Snapshot {
+  use std::os::windows::fs::MetadataExt;
+  use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
   let parts = relative.split('/');
   if parts.clone().any(|name| {
@@ -227,10 +293,7 @@ fn observe(root: &Path, relative: &str) -> Snapshot {
   }) {
     return Err(Unsupported);
   }
-  let mut open = fs::OpenOptions::new();
-  open
-    .read(true)
-    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+  let open = fixture_options();
   let mut path = root.to_owned();
   let (mut parent, _) = identity(&open.open(root).map_err(|_| Unknown)?)?;
   let mut keys = Vec::new();
@@ -238,13 +301,9 @@ fn observe(root: &Path, relative: &str) -> Snapshot {
   while let Some(name) = parts.next() {
     let slot = Key::Slot(parent, name.to_ascii_uppercase());
     path.push(name);
-    let file = match open.open(&path) {
-      Ok(file) => file,
-      Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
-        keys.push((slot, true));
-        break;
-      }
-      Err(_) => return Err(Unknown),
+    let Some(file) = classify_component_open(open.open(&path))? else {
+      keys.push((slot, true));
+      break;
     };
     let meta = file.metadata().map_err(|_| Unknown)?;
     let (object, links) = identity(&file)?;
