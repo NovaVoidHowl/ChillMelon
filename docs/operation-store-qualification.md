@@ -169,15 +169,24 @@ One four-test run gave three passes and one setup failure.
 - `qualification_sqlite_integrity_misses_older_copy` passed. Read-only open failed without creation
   after moving the newer file aside. Both closed-file versions passed integrity twice. The restored
   copy lacked the step present in the newer file. Neither result establishes authority to retry.
-- `qualification_missing_and_restored_history` failed before initialisation. The root directory
-  appeared owned by UID 65534. Configuration correctly refused the ancestor. QEMU and KVM were unavailable
-  during this probe. Repeat on native Linux and Windows. The test expects both store checks to refuse
-  absence without creation, then accept an older valid store twice despite the missing synthetic step.
-  This characterises current validation and must change when freshness checks arrive.
+- `qualification_missing_and_restored_history` initially stopped before setup. The root directory
+  appeared owned by UID 65534, so the ownership check correctly refused it.
+
+### Missing and restored history in KVM (31 December 2026)
+
+The unchanged test at `b6b2e596` passed once in each guest. Linux ran as UID 1000 on ext4.
+Windows 11 Pro ran as LocalSystem on NTFS. Standard Windows user access remains untested.
+
+Both guests rejected a missing database twice without recreating it. Both then accepted
+an older copy twice through `validate` and `check_writable`. The older copy lacked step 1
+of operation 7. The newer copy still held it. Both copies passed SQLite integrity checks.
+
+**The test passed because it expects stale history to go undetected.** Update that expectation
+when freshness checks arrive. A successful validation alone cannot justify a retry.
 
 These are real SQLite operations with synthetic rows and simulated history loss. Reopening connections
 does not restart the OS. No child was killed here. Process death leaves kernel caches alive.
-These probes covered Linux only. They did not test the production writer or an independent witness.
+These probes did not test the production writer or an independent witness.
 A co-restored witness could agree falsely. Witness ordering, retention, client exclusion and platform
 barriers remain open. ADR 0023 stays proposed. No profile qualifies.
 
