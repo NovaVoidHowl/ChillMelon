@@ -140,3 +140,39 @@ proof needed to clear a history gap, how to enforce client exclusion and which v
 Keep unsupported cases blocked pending those decisions. Original recovery needs separate transaction-specific
 pairing evidence and review. Game changes also need the [whole-plan safeguards](backup-and-recovery.md)
 and [ADR 0009](adr/0009-backup-and-recovery.md), including durable backups and tested interrupted rollback.
+
+## Synthetic probes based on 4156f94c
+
+Run in a private disposable tree with a private temporary directory. Failed fixtures remain there
+until scratch disposal. Inspect them before disposal. Use a non-root account with trusted ancestors.
+
+```sh
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_NET_OFFLINE=true
+cargo test -p chillmelon-core --test operation_store qualification_ -- --nocapture --test-threads=1
+cargo fmt --check
+cargo clippy -p chillmelon-core --test operation_store -- -D warnings
+uvx --offline pre-commit run --files crates/chillmelon-core/tests/operation_store.rs docs/operation-store-qualification.md
+```
+
+Linux 7.0.0-48-generic x86_64, ext4, mapped UID 999, bundled SQLite 3.54.1.
+One four-test run gave three passes and one setup failure.
+
+- `qualification_delete_sync_is_connection_local` passed. Two open connections to one file read
+  DELETE with FULL (2) and EXTRA (3) respectively. This measures settings only.
+- `qualification_lost_reply_requires_fresh_observation` passed. A simulated missing reply followed
+  explicit rollback or commit. Two fresh reads counted zero or one matching step respectively.
+  The harness knows the result. No transport or SQLite error was injected.
+- `qualification_sqlite_integrity_misses_older_copy` passed. Read-only open failed without creation
+  after moving the newer file aside. Both closed-file versions passed integrity twice. The restored
+  copy lacked the step present in the newer file. Neither result establishes authority to retry.
+- `qualification_missing_and_restored_history` failed before initialisation. The root directory
+  appeared owned by UID 65534. Configuration correctly refused the ancestor. No local QEMU or KVM
+  was available. Repeat on native Linux and Windows. The test expects both store checks to refuse
+  absence without creation, then accept an older valid store twice despite the missing synthetic step.
+  This characterises current validation and must change when freshness checks arrive.
+
+These are real SQLite operations with synthetic rows and simulated history loss. Reopening connections
+does not restart the OS. No child was killed here. Process death leaves kernel caches alive.
+No power cut, device flush trace, Windows run, production writer or independent witness was tested.
+A co-restored witness could agree falsely. Witness ordering, retention, client exclusion and platform
+barriers remain open. ADR 0023 stays proposed. No profile qualifies.
