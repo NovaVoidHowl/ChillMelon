@@ -140,3 +140,116 @@ proof needed to clear a history gap, how to enforce client exclusion and which v
 Keep unsupported cases blocked pending those decisions. Original recovery needs separate transaction-specific
 pairing evidence and review. Game changes also need the [whole-plan safeguards](backup-and-recovery.md)
 and [ADR 0009](adr/0009-backup-and-recovery.md), including durable backups and tested interrupted rollback.
+
+## Synthetic probes based on 4156f94c
+
+Run in a private disposable tree with a private temporary directory. Failed fixtures remain there
+until scratch disposal. Inspect them before disposal. Use a non-root account with trusted ancestors.
+
+```sh
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_NET_OFFLINE=true
+cargo test -p chillmelon-core --test operation_store qualification_ -- --nocapture --test-threads=1
+cargo fmt --check
+cargo clippy -p chillmelon-core --test operation_store -- -D warnings
+uvx --offline pre-commit run --files crates/chillmelon-core/tests/operation_store.rs docs/operation-store-qualification.md
+```
+
+Linux 7.0.0-48-generic x86_64, ext4, mapped UID 999, bundled SQLite 3.54.1.
+One four-test run gave three passes and one setup failure.
+
+- `qualification_delete_sync_is_connection_local` passed. Two open connections to one file read
+  DELETE with FULL (2) and EXTRA (3) respectively. This measures settings only.
+- `qualification_lost_reply_requires_fresh_observation` passed ten consecutive focused runs after
+  revision on top of 64424f88. A separate writer thread drops the reply channel after explicit
+  rollback or commit. The reader sees a disconnect, checks that the writer finished
+  successfully with one insert attempt, then uses a fresh read-only connection to decide whether the
+  step is present. Only the harness compares that observation with the expected outcome. A second
+  read checks stability. The synthetic test saw zero rows after rollback and one after commit,
+  with no replay. It does not test production retry logic, process termination or power loss.
+- `qualification_sqlite_integrity_misses_older_copy` passed. Read-only open failed without creation
+  after moving the newer file aside. Both closed-file versions passed integrity twice. The restored
+  copy lacked the step present in the newer file. Neither result establishes authority to retry.
+- `qualification_missing_and_restored_history` initially stopped before setup. The root directory
+  appeared owned by UID 65534, so the ownership check correctly refused it.
+
+### Missing and restored history in KVM (31 December 2026)
+
+The unchanged test at `b6b2e596` passed once in each guest. Linux ran as UID 1000 on ext4.
+Windows 11 Pro ran as LocalSystem on NTFS. That run did not test a standard Windows account.
+
+Both guests rejected a missing database twice without recreating it. Both then accepted
+an older copy twice through `validate` and `check_writable`. The older copy lacked step 1
+of operation 7. The newer copy still held it. Both copies passed SQLite integrity checks.
+
+**The test passed because it expects stale history to go undetected.** Update that expectation
+when freshness checks arrive. A successful validation alone cannot justify a retry.
+
+These are real SQLite operations with synthetic rows and simulated history loss. Reopening connections
+does not restart the OS. No child was killed here. Process death leaves kernel caches alive.
+These probes did not test the production writer or an independent witness.
+A co-restored witness could agree falsely. Witness ordering, retention, client exclusion and platform
+barriers remain open. ADR 0023 stays proposed. No profile qualifies.
+
+## KVM guest crash tests (31 December 2026)
+
+**Neither DELETE profile qualifies for sensitive writes or automatic recovery.**
+After the host received a success reply, a crash could still undo a write or a rename.
+
+A separate SQLite 3.54.1 harness used synthetic data. The host stopped QEMU at selected
+points and inspected fresh clones after restart. It recorded file names before opening
+SQLite and checked recovery on copies with their matching journals. Counts below show
+how many confirmed changes survived. Each row includes one confirmed rename.
+
+| Guest and file system | Synchronous | Writes kept | Final names kept |
+| --- | --- | ---: | ---: |
+| Windows 11 Pro 26300.9457, NTFS | FULL | 0/3 | 0/1 |
+| Windows 11 Pro 26300.9457, NTFS | EXTRA | 0/3 | 0/1 |
+| Linux, ext4 | FULL | 0/3 | 0/1 |
+| Linux, ext4 | EXTRA | 3/3 | 0/1 |
+
+Windows ran 35 crashes and two clean controls. Linux repeated those cases and added
+six crashes around directory syncs. All four clean controls kept the new state.
+
+- On Linux, EXTRA synced the parent directory after deleting the rollback journal.
+  A crash just before that sync brought the journal back and recovery restored the old
+  state. Just after the sync, the journal stayed gone and the new state survived.
+  Three successful trials do not establish a general guarantee.
+- Both platforms reported successful renames. Only the staging name survived each
+  confirmed rename. The harness did not separately sync the directory after renaming.
+  The earlier SQLite journal sync cannot establish that the later rename will persist.
+- All 74 Windows and 81 Linux integrity checks returned `ok`. Five Linux FULL copies
+  then failed with `no such table: storage_identity`. Those cases have no second read
+  and do not count as successful recovery. The other 38 Linux cases completed both reads.
+
+The host and its caches survived. The guests used different virtual disks and file
+systems. These results cannot isolate the operating system as the cause. Qualification
+still requires testing the production writer, a separate publication barrier, device
+flushes and physical power loss. A clean integrity check alone cannot justify a retry.
+
+## Protected history and disk replay
+
+On 31 December 2026, the unchanged missing-history test passed under standard accounts on both KVM guests
+at `72353324`. A separate test-only prototype kept a protected file (the witness) with the store ID, generation,
+step and database digest. It synced a pending record before the SQLite change and a complete record after close.
+Both guests refused writes twice when only the old database was restored, leaving both files unchanged.
+After reaching step 2, both accepted a restored step-0 database and its matching old witness on read.
+Agreement cannot prove freshness when both files can roll back together.
+
+Each guest supplied one clean QEMU write trace. Full replay reproduced each final disk byte for byte.
+The baseline and cleaned final controls had no pair. The counts below exclude controls and retries.
+They cover selected models, including partial and reordered writes between logged flushes.
+Each guest read the files after filesystem recovery on a fresh overlay.
+
+| Guest | Models | Accepted | Refused | Accepted steps |
+| --- | ---: | --- | ---: | ---: |
+| Linux ext4 | 9 | 3 | 6 | 0, 1, 2 |
+| Windows NTFS | 6 | 1 | 5 | 2 |
+
+Each guest refused three cases with unconfirmed history. Rollback journals blocked the remaining cases.
+At steps 0 and 1, the raw Windows images held complete
+112-byte witnesses. After NTFS recovery, each direct read returned 127 zero bytes. The cause is unknown.
+
+These models give no failure rates. The traces lack application acknowledgement timing and hide force unit
+access (FUA). Replay assumes logged flushes completed and cannot establish loss of an acknowledged step.
+Disk-full and Linux flush faults stopped before enrolment. Witness sync failure and hardware power loss
+remain untested. Neither profile qualifies. Automatic recovery stays blocked.

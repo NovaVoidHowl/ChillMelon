@@ -1062,3 +1062,190 @@ fn concurrent_process_initialisation_has_exactly_one_winner() {
   assert_eq!(successes, 1);
   OperationStore::from_home(home.path()).validate().unwrap();
 }
+
+// Keep the private fixture on failure so unexpected files remain available for inspection.
+fn experiment(run: impl FnOnce(&Path)) {
+  let home = tempdir().unwrap().keep();
+  eprintln!("synthetic fixture: {}", home.display());
+  run(&home);
+  for directory in [home.clone(), home.join(".chillmelon")] {
+    if directory.try_exists().unwrap() {
+      for entry in fs::read_dir(directory).unwrap() {
+        let name = entry.unwrap().file_name();
+        let name = name.to_str().unwrap();
+        assert!(!name.ends_with("-journal") && !name.ends_with("-wal") && !name.ends_with("-shm"));
+      }
+    }
+  }
+  fs::remove_dir_all(home).unwrap();
+}
+
+fn check_profile(db: &Connection, level: i32) {
+  let mode: String = db
+    .pragma_query_value(None, "journal_mode", |r| r.get(0))
+    .unwrap();
+  let sync: i32 = db
+    .pragma_query_value(None, "synchronous", |r| r.get(0))
+    .unwrap();
+  assert_eq!((mode.as_str(), sync), ("delete", level));
+}
+
+#[test]
+fn qualification_delete_sync_is_connection_local() {
+  experiment(|home| {
+    let path = home.join("probe.db");
+    let full = Connection::open(&path).unwrap();
+    full
+      .execute_batch(
+        "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE probe(id INTEGER);",
+      )
+      .unwrap();
+    let extra = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    extra
+      .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;")
+      .unwrap();
+    check_profile(&extra, 3);
+    check_profile(&full, 2);
+    extra.close().unwrap();
+    full.close().unwrap();
+    eprintln!("SQLite {}", rusqlite::version());
+  });
+}
+
+fn observed_step(path: &Path) -> i64 {
+  let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+  let integrity: String = db
+    .pragma_query_value(None, "integrity_check", |r| r.get(0))
+    .unwrap();
+  assert_eq!(integrity, "ok");
+  let count = db
+    .query_row(
+      "SELECT count(*) FROM steps WHERE operation = 7 AND step = 1",
+      [],
+      |r| r.get(0),
+    )
+    .unwrap();
+  db.close().unwrap();
+  count
+}
+
+const STEPS: &str =
+  "CREATE TABLE steps(operation INTEGER, step INTEGER, PRIMARY KEY(operation, step))";
+const RECORD: &str = "INSERT INTO steps VALUES (7, 1)";
+
+#[test]
+fn qualification_lost_reply_requires_fresh_observation() {
+  fn read_after_disconnect(
+    path: &Path,
+    request: mpsc::Sender<mpsc::Sender<()>>,
+    writer: std::thread::JoinHandle<usize>,
+  ) -> bool {
+    let (reply, response) = mpsc::channel();
+    request.send(reply).unwrap();
+    assert_eq!(response.recv(), Err(mpsc::RecvError));
+    drop(request);
+    // A panic also disconnects the channel. Check the writer before interpreting the database.
+    assert_eq!(writer.join().expect("writer failed"), 1);
+    match observed_step(path) {
+      0 => false,
+      1 => true,
+      count => panic!("unexpected step count: {count}"),
+    }
+  }
+
+  for committed in [false, true] {
+    experiment(|home| {
+      let path = home.join("probe.db");
+      let writer_path = path.clone();
+      let (request, requests) = mpsc::channel::<mpsc::Sender<()>>();
+      let writer = std::thread::spawn(move || {
+        let mut db = Connection::open(writer_path).unwrap();
+        db.execute_batch(STEPS).unwrap();
+        let mut attempts = 0;
+        for reply in requests {
+          let tx = db.transaction().unwrap();
+          attempts += 1;
+          tx.execute(RECORD, []).unwrap();
+          if committed {
+            tx.commit().unwrap();
+          } else {
+            tx.rollback().unwrap();
+          }
+          drop(reply);
+        }
+        db.close().unwrap();
+        attempts
+      });
+
+      let present = read_after_disconnect(&path, request, writer);
+      assert_eq!(present, committed);
+      assert_eq!(observed_step(&path), i64::from(present));
+    });
+  }
+}
+
+#[test]
+fn qualification_missing_and_restored_history() {
+  experiment(|home| {
+    setup_home(home);
+    let store = OperationStore::from_home(home);
+    store.initialise(ConfirmDatabaseInitialisation).unwrap();
+    let path = home.join(".chillmelon/operations.sqlite3");
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute_batch(STEPS).unwrap();
+    db.close().unwrap();
+    store.validate().unwrap();
+    let old = path.with_file_name("old.db");
+    fs::copy(&path, &old).unwrap();
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute(RECORD, []).unwrap();
+    db.close().unwrap();
+    store.validate().unwrap();
+    assert_eq!(observed_step(&path), 1);
+    fs::rename(&path, path.with_file_name("new.db")).unwrap();
+    for _ in 0..2 {
+      let reopened = OperationStore::from_home(home);
+      assert!(matches!(
+        reopened.validate(),
+        Err(OperationStoreError::Missing { .. })
+      ));
+      assert!(matches!(
+        reopened.check_writable(),
+        Err(OperationStoreError::Missing { .. })
+      ));
+      assert!(!path.try_exists().unwrap());
+    }
+    fs::rename(old, &path).unwrap();
+    for _ in 0..2 {
+      let reopened = OperationStore::from_home(home);
+      reopened.validate().unwrap();
+      reopened.check_writable().unwrap();
+      assert_eq!(observed_step(&path), 0);
+    }
+    assert_eq!(observed_step(&path.with_file_name("new.db")), 1);
+  });
+}
+
+#[test]
+fn qualification_sqlite_integrity_misses_older_copy() {
+  experiment(|home| {
+    let path = home.join("probe.db");
+    let old = home.join("old.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(STEPS).unwrap();
+    db.close().unwrap();
+    fs::copy(&path, &old).unwrap();
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute(RECORD, []).unwrap();
+    db.close().unwrap();
+    let newer = home.join("new.db");
+    fs::rename(&path, &newer).unwrap();
+    assert!(Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).is_err());
+    assert!(!path.try_exists().unwrap());
+    fs::rename(old, &path).unwrap();
+    for _ in 0..2 {
+      assert_eq!(observed_step(&newer), 1);
+      assert_eq!(observed_step(&path), 0);
+    }
+  });
+}
