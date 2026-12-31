@@ -170,13 +170,49 @@ One four-test run gave three passes and one setup failure.
   after moving the newer file aside. Both closed-file versions passed integrity twice. The restored
   copy lacked the step present in the newer file. Neither result establishes authority to retry.
 - `qualification_missing_and_restored_history` failed before initialisation. The root directory
-  appeared owned by UID 65534. Configuration correctly refused the ancestor. No local QEMU or KVM
-  was available. Repeat on native Linux and Windows. The test expects both store checks to refuse
+  appeared owned by UID 65534. Configuration correctly refused the ancestor. QEMU and KVM were unavailable
+  during this probe. Repeat on native Linux and Windows. The test expects both store checks to refuse
   absence without creation, then accept an older valid store twice despite the missing synthetic step.
   This characterises current validation and must change when freshness checks arrive.
 
 These are real SQLite operations with synthetic rows and simulated history loss. Reopening connections
 does not restart the OS. No child was killed here. Process death leaves kernel caches alive.
-No power cut, device flush trace, Windows run, production writer or independent witness was tested.
+These probes covered Linux only. They did not test the production writer or an independent witness.
 A co-restored witness could agree falsely. Witness ordering, retention, client exclusion and platform
 barriers remain open. ADR 0023 stays proposed. No profile qualifies.
+
+## KVM guest crash tests (31 December 2026)
+
+**Neither DELETE profile qualifies for sensitive writes or automatic recovery.**
+After the host received a success reply, a crash could still undo a write or a rename.
+
+A separate SQLite 3.54.1 harness used synthetic data. The host stopped QEMU at selected
+points and inspected fresh clones after restart. It recorded file names before opening
+SQLite and checked recovery on copies with their matching journals. Counts below show
+how many confirmed changes survived. Each row includes one confirmed rename.
+
+| Guest and file system | Synchronous | Writes kept | Final names kept |
+| --- | --- | ---: | ---: |
+| Windows 11 Pro 26300.9457, NTFS | FULL | 0/3 | 0/1 |
+| Windows 11 Pro 26300.9457, NTFS | EXTRA | 0/3 | 0/1 |
+| Linux, ext4 | FULL | 0/3 | 0/1 |
+| Linux, ext4 | EXTRA | 3/3 | 0/1 |
+
+Windows ran 35 crashes and two clean controls. Linux repeated those cases and added
+six crashes around directory syncs. All four clean controls kept the new state.
+
+- On Linux, EXTRA synced the parent directory after deleting the rollback journal.
+  A crash just before that sync brought the journal back and recovery restored the old
+  state. Just after the sync, the journal stayed gone and the new state survived.
+  Three successful trials do not establish a general guarantee.
+- Both platforms reported successful renames. Only the staging name survived each
+  confirmed rename. The harness did not separately sync the directory after renaming.
+  The earlier SQLite journal sync cannot establish that the later rename will persist.
+- All 74 Windows and 81 Linux integrity checks returned `ok`. Five Linux FULL copies
+  then failed with `no such table: storage_identity`. Those cases have no second read
+  and do not count as successful recovery. The other 38 Linux cases completed both reads.
+
+The host and its caches survived. The guests used different virtual disks and file
+systems. These results cannot isolate the operating system as the cause. Qualification
+still requires testing the production writer, a separate publication barrier, device
+flushes and physical power loss. A clean integrity check alone cannot justify a retry.
