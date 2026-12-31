@@ -175,7 +175,7 @@ One four-test run gave three passes and one setup failure.
 ### Missing and restored history in KVM (31 December 2026)
 
 The unchanged test at `b6b2e596` passed once in each guest. Linux ran as UID 1000 on ext4.
-Windows 11 Pro ran as LocalSystem on NTFS. Standard Windows user access remains untested.
+Windows 11 Pro ran as LocalSystem on NTFS. That run did not test a standard Windows account.
 
 Both guests rejected a missing database twice without recreating it. Both then accepted
 an older copy twice through `validate` and `check_writable`. The older copy lacked step 1
@@ -225,3 +225,31 @@ The host and its caches survived. The guests used different virtual disks and fi
 systems. These results cannot isolate the operating system as the cause. Qualification
 still requires testing the production writer, a separate publication barrier, device
 flushes and physical power loss. A clean integrity check alone cannot justify a retry.
+
+## Protected history and disk replay
+
+On 31 December 2026, the unchanged missing-history test passed under standard accounts on both KVM guests
+at `72353324`. A separate test-only prototype kept a protected file (the witness) with the store ID, generation,
+step and database digest. It synced a pending record before the SQLite change and a complete record after close.
+Both guests refused writes twice when only the old database was restored, leaving both files unchanged.
+After reaching step 2, both accepted a restored step-0 database and its matching old witness on read.
+Agreement cannot prove freshness when both files can roll back together.
+
+Each guest supplied one clean QEMU write trace. Full replay reproduced each final disk byte for byte.
+The baseline and cleaned final controls had no pair. The counts below exclude controls and retries.
+They cover selected models, including partial and reordered writes between logged flushes.
+Each guest read the files after filesystem recovery on a fresh overlay.
+
+| Guest | Models | Accepted | Refused | Accepted steps |
+| --- | ---: | --- | ---: | ---: |
+| Linux ext4 | 9 | 3 | 6 | 0, 1, 2 |
+| Windows NTFS | 6 | 1 | 5 | 2 |
+
+Each guest refused three cases with unconfirmed history. Rollback journals blocked the remaining cases.
+At steps 0 and 1, the raw Windows images held complete
+112-byte witnesses. After NTFS recovery, each direct read returned 127 zero bytes. The cause is unknown.
+
+These models give no failure rates. The traces lack application acknowledgement timing and hide force unit
+access (FUA). Replay assumes logged flushes completed and cannot establish loss of an acknowledged step.
+Disk-full and Linux flush faults stopped before enrolment. Witness sync failure and hardware power loss
+remain untested. Neither profile qualifies. Automatic recovery stays blocked.

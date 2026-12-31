@@ -67,6 +67,13 @@ returned `ok` from `PRAGMA integrity_check` and removed the copied journal. This
 assertion that every stale journal behaves this way or evidence of power-loss durability. The test records the
 outcome without requiring SQLite to repeat it.
 
+### Protected history trial
+
+In the [disk replay study](../operation-store-qualification.md#protected-history-and-disk-replay), a test-only
+witness blocked writes after a database-only restore on Linux and Windows. Both guests accepted a matching
+old pair on read. The pair alone cannot prove freshness. Replay did not establish acknowledgement timing
+or qualify either profile for automatic recovery.
+
 ## Recommendations for review
 
 Keep sensitive records disabled on each profile until its evidence gates pass. Keep automatic recovery of the
