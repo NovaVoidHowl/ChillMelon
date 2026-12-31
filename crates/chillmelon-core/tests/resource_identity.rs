@@ -1,14 +1,15 @@
 //! Fixture contract for "From names to keys" in resource-identity-and-locking.md.
 //! Only Disjoint permits parallel work. No runtime resolver or locks yet.
-//! Linux only: one private, static, case-sensitive tree. Mount views, casefold,
-//! inode reuse and concurrent replacement remain unqualified. Windows still
-//! needs native volume/file IDs, reparse, DACL, case and short-name tests.
-#![cfg(target_os = "linux")]
+//! One static private tree. Linux assumes case-sensitive names. Windows assumes
+//! local NTFS and short ASCII fixture names. No proof for mount or drive views,
+//! DACLs, general case or 8.3 aliases, ID reuse or concurrent replacement.
+#![cfg(any(target_os = "linux", windows))]
 
 #[path = "../../../tests/private.rs"]
 pub mod private;
 
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
@@ -45,6 +46,8 @@ fn existing_and_absent_roots() {
     ("Game/../Game2", "Game", Unsupported),
     ("missing/../Game", "Game2", Unsupported),
     ("archive/child", "Game", Unknown),
+    #[cfg(windows)]
+    ("Game/Stage/a", "Game/stage/b", Conflict),
   ] {
     let left = observe(root, a);
     let right = observe(root, b);
@@ -88,17 +91,62 @@ fn aliases_and_dangling_links_are_never_free_slots() {
   private::create_dir_all(root.join("Game")).unwrap();
   private::write_config(root.join("Game/file"), b"saved").unwrap();
   fs::hard_link(root.join("Game/file"), root.join("copy")).unwrap();
-  symlink("Game", root.join("alias")).unwrap();
-  symlink("absent", root.join("broken")).unwrap();
+  #[cfg(target_os = "linux")]
+  {
+    symlink("Game", root.join("alias")).unwrap();
+    symlink("absent", root.join("broken")).unwrap();
+    assert_eq!(fs::metadata(root.join("copy")).unwrap().nlink(), 2);
+  }
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    for (link, target) in [("alias", "Game"), ("broken", "absent")] {
+      assert!(
+        Command::new("cmd.exe")
+          .args(["/d", "/v:off", "/c"])
+          .raw_arg("mklink /J \"%TEST_LINK%\" \"%TEST_TARGET%\"")
+          .env("TEST_LINK", root.join(link))
+          .env("TEST_TARGET", root.join(target))
+          .status()
+          .unwrap()
+          .success()
+      );
+    }
+    let (copy, links) = identity(&fs::File::open(root.join("copy")).unwrap()).unwrap();
+    assert_eq!(links, 2);
+    let original = fs::File::open(root.join("Game/file")).unwrap();
+    assert_eq!(copy, identity(&original).unwrap().0);
+  }
   assert_eq!(
     fs::canonicalize(root.join("alias")).unwrap(),
     root.join("Game").canonicalize().unwrap()
   );
-  assert_eq!(fs::metadata(root.join("copy")).unwrap().nlink(), 2);
   let game = observe(root, "Game");
   for name in ["alias", "alias/new", "broken/new", "copy", "Game/file"] {
     assert_eq!(compare(&observe(root, name), &game), Unsupported, "{name}");
   }
+}
+
+#[cfg(windows)]
+#[test]
+fn sharing_violation_is_not_absence() {
+  use std::os::windows::fs::OpenOptionsExt;
+
+  let home = private::tempdir().unwrap();
+  let root = home.path();
+  let path = root.join("archive");
+  private::write_config(&path, b"saved").unwrap();
+  let held = fs::OpenOptions::new()
+    .read(true)
+    .share_mode(0)
+    .open(path)
+    .unwrap();
+  let other = observe(root, "other");
+  assert_eq!(compare(&observe(root, "archive"), &other), Unknown);
+  drop(held);
+  assert_eq!(compare(&observe(root, "archive"), &other), Disjoint);
 }
 
 // A snapshot of fixture evidence only. Handles need not survive the deliberate
@@ -106,14 +154,15 @@ fn aliases_and_dangling_links_are_never_free_slots() {
 type Object = (u64, u64);
 
 #[derive(PartialEq)]
-enum Key<'a> {
+enum Key {
   Object(Object),
-  Slot(Object, &'a str),
+  Slot(Object, String),
 }
 
-type Snapshot<'a> = Result<Vec<(Key<'a>, bool)>, Outcome>;
+type Snapshot = Result<Vec<(Key, bool)>, Outcome>;
 
-fn observe<'a>(root: &Path, relative: &'a str) -> Snapshot<'a> {
+#[cfg(target_os = "linux")]
+fn observe(root: &Path, relative: &str) -> Snapshot {
   use rustix::fs::{Mode, OFlags, openat};
   use rustix::io::Errno;
 
@@ -126,7 +175,7 @@ fn observe<'a>(root: &Path, relative: &'a str) -> Snapshot<'a> {
   let mut parts = parts.peekable();
   while let Some(name) = parts.next() {
     let dir = parent.metadata().map_err(|_| Unknown)?;
-    let slot = Key::Slot((dir.dev(), dir.ino()), name);
+    let slot = Key::Slot((dir.dev(), dir.ino()), name.to_owned());
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     parent = match openat(&parent, name, flags, Mode::empty()) {
       Ok(fd) => fd.into(),
@@ -143,6 +192,75 @@ fn observe<'a>(root: &Path, relative: &'a str) -> Snapshot<'a> {
     let exclusive = parts.peek().is_none();
     keys.push((slot, exclusive));
     keys.push((Key::Object((meta.dev(), meta.ino())), exclusive));
+  }
+  Ok(keys)
+}
+
+#[cfg(windows)]
+fn identity(file: &fs::File) -> Result<(Object, u32), Outcome> {
+  use std::os::windows::io::AsRawHandle;
+  use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+  };
+
+  let mut info = BY_HANDLE_FILE_INFORMATION::default();
+  // SAFETY: file owns the live handle and info is writable for the whole call.
+  if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+    return Err(Unknown);
+  }
+  let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+  let object = (info.dwVolumeSerialNumber.into(), index);
+  Ok((object, info.nNumberOfLinks))
+}
+
+#[cfg(windows)]
+fn observe(root: &Path, relative: &str) -> Snapshot {
+  use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+  use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+  use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+  };
+
+  let parts = relative.split('/');
+  if parts.clone().any(|name| {
+    name.is_empty() || name.len() > 8 || !name.bytes().all(|b| b.is_ascii_alphanumeric())
+  }) {
+    return Err(Unsupported);
+  }
+  let mut open = fs::OpenOptions::new();
+  open
+    .read(true)
+    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+  let mut path = root.to_owned();
+  let (mut parent, _) = identity(&open.open(root).map_err(|_| Unknown)?)?;
+  let mut keys = Vec::new();
+  let mut parts = parts.peekable();
+  while let Some(name) = parts.next() {
+    let slot = Key::Slot(parent, name.to_ascii_uppercase());
+    path.push(name);
+    let file = match open.open(&path) {
+      Ok(file) => file,
+      Err(error) if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+        keys.push((slot, true));
+        break;
+      }
+      Err(_) => return Err(Unknown),
+    };
+    let meta = file.metadata().map_err(|_| Unknown)?;
+    let (object, links) = identity(&file)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+      || object.0 != parent.0
+      || !(meta.is_dir() || meta.is_file() && links == 1)
+    {
+      return Err(Unsupported);
+    }
+    let exclusive = parts.peek().is_none();
+    if !exclusive && !meta.is_dir() {
+      return Err(Unknown);
+    }
+    keys.push((slot, exclusive));
+    keys.push((Key::Object(object), exclusive));
+    parent = object;
   }
   Ok(keys)
 }
