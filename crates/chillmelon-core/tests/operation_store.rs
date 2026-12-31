@@ -1135,23 +1135,51 @@ const RECORD: &str = "INSERT INTO steps VALUES (7, 1)";
 
 #[test]
 fn qualification_lost_reply_requires_fresh_observation() {
+  fn read_after_disconnect(
+    path: &Path,
+    request: mpsc::Sender<mpsc::Sender<()>>,
+    writer: std::thread::JoinHandle<usize>,
+  ) -> bool {
+    let (reply, response) = mpsc::channel();
+    request.send(reply).unwrap();
+    assert_eq!(response.recv(), Err(mpsc::RecvError));
+    drop(request);
+    // A panic also disconnects the channel. Check the writer before interpreting the database.
+    assert_eq!(writer.join().expect("writer failed"), 1);
+    match observed_step(path) {
+      0 => false,
+      1 => true,
+      count => panic!("unexpected step count: {count}"),
+    }
+  }
+
   for committed in [false, true] {
     experiment(|home| {
       let path = home.join("probe.db");
-      let mut db = Connection::open(&path).unwrap();
-      db.execute_batch(STEPS).unwrap();
-      let tx = db.transaction().unwrap();
-      tx.execute(RECORD, []).unwrap();
-      // The harness knows the outcome. Neither branch sends a receipt to the reader.
-      if committed {
-        tx.commit().unwrap();
-      } else {
-        tx.rollback().unwrap();
-      }
-      db.close().unwrap();
-      for _ in 0..2 {
-        assert_eq!(observed_step(&path), i64::from(committed));
-      }
+      let writer_path = path.clone();
+      let (request, requests) = mpsc::channel::<mpsc::Sender<()>>();
+      let writer = std::thread::spawn(move || {
+        let mut db = Connection::open(writer_path).unwrap();
+        db.execute_batch(STEPS).unwrap();
+        let mut attempts = 0;
+        for reply in requests {
+          let tx = db.transaction().unwrap();
+          attempts += 1;
+          tx.execute(RECORD, []).unwrap();
+          if committed {
+            tx.commit().unwrap();
+          } else {
+            tx.rollback().unwrap();
+          }
+          drop(reply);
+        }
+        db.close().unwrap();
+        attempts
+      });
+
+      let present = read_after_disconnect(&path, request, writer);
+      assert_eq!(present, committed);
+      assert_eq!(observed_step(&path), i64::from(present));
     });
   }
 }

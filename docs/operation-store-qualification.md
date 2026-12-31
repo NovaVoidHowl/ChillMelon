@@ -159,9 +159,13 @@ One four-test run gave three passes and one setup failure.
 
 - `qualification_delete_sync_is_connection_local` passed. Two open connections to one file read
   DELETE with FULL (2) and EXTRA (3) respectively. This measures settings only.
-- `qualification_lost_reply_requires_fresh_observation` passed. A simulated missing reply followed
-  explicit rollback or commit. Two fresh reads counted zero or one matching step respectively.
-  The harness knows the result. No transport or SQLite error was injected.
+- `qualification_lost_reply_requires_fresh_observation` passed ten consecutive focused runs after
+  revision on top of 64424f88. A separate writer thread drops the reply channel after explicit
+  rollback or commit. The reader sees a disconnect, checks that the writer finished
+  successfully with one insert attempt, then uses a fresh read-only connection to decide whether the
+  step is present. Only the harness compares that observation with the expected outcome. A second
+  read checks stability. The synthetic test saw zero rows after rollback and one after commit,
+  with no replay. It does not test production retry logic, process termination or power loss.
 - `qualification_sqlite_integrity_misses_older_copy` passed. Read-only open failed without creation
   after moving the newer file aside. Both closed-file versions passed integrity twice. The restored
   copy lacked the step present in the newer file. Neither result establishes authority to retry.
