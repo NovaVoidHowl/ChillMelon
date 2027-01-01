@@ -1,6 +1,6 @@
 # Guarded operation writer
 
-The Linux core test build exercises a private writer in a fresh, private temporary home.
+The private writer compiles on Linux. Only unit tests can construct it in a new temporary home.
 It has no entry point in a normal build. It cannot enrol an existing database.
 Run `cargo test --locked -p chillmelon-core --lib operation_store::writer` with trusted ancestors.
 
@@ -15,3 +15,11 @@ The in-memory copy is a test oracle. It is lost on restart. A matching restored 
 establish freshness. There is no reopen, replay or recovery path. External clients must stay
 closed. The fixture makes no power-loss, Windows or device durability claim. Live use remains
 blocked by the [qualification requirements](operation-store-qualification.md).
+
+The test constructor, sync fault flags and observer are absent from normal builds.
+The observer runs after dirty pages flush before commit, then immediately after commit.
+A sync fault returns an error after the real file sync. It does not simulate physical loss.
+The exact byte comparison covers the schema created by this fixture. The first insert creates
+the test table in the same transaction. No migration is defined for user databases.
+The test directory permits only the known configuration, lock, database and witness names.
+A failed attempt leaves the history unavailable even if SQLite rolled back cleanly.
