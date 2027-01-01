@@ -2,11 +2,13 @@
 pub mod private;
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+
+#[path = "support/crash.rs"]
+mod crash;
 
 use chillmelon_core::{
   ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
@@ -700,46 +702,21 @@ fn worker_writes_before_termination() {
 }
 
 fn kill_storage_writer(path: &Path, commit_before_kill: bool, identity: &str) {
-  let mut child = Command::new(std::env::current_exe().unwrap())
-    .args([
-      "--exact",
-      "worker_writes_before_termination",
-      "--ignored",
-      "--nocapture",
-    ])
-    .env("CHILLMELON_TEST_CRASH_DATABASE", path)
-    .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
-    .env(
-      "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
-      commit_before_kill.to_string(),
-    )
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
-  let stdin = child.stdin.take().unwrap();
-  let stdout = child.stdout.take().unwrap();
-  let (ready_sender, ready_receiver) = mpsc::channel();
-  let reader = std::thread::spawn(move || {
-    for line in BufReader::new(stdout).lines() {
-      if line.unwrap().ends_with(WRITER_READY) {
-        ready_sender.send(()).unwrap();
-        break;
-      }
-    }
-  });
-  let ready = ready_receiver.recv_timeout(Duration::from_secs(10));
-  let killed = child.kill();
-  if killed.is_err() {
-    drop(stdin);
-  }
-  let status = child.wait().unwrap();
-  reader.join().unwrap();
-  ready.expect("SQLite writer did not reach the termination barrier");
-  killed.expect("cannot terminate the SQLite writer");
-  assert!(
-    !status.success(),
-    "writer should exit by forced termination"
+  crash::interrupt(
+    Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "worker_writes_before_termination",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env("CHILLMELON_TEST_CRASH_DATABASE", path)
+      .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
+      .env(
+        "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
+        commit_before_kill.to_string(),
+      ),
+    WRITER_READY,
   );
 }
 

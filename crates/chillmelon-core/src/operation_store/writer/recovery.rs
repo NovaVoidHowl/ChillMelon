@@ -1,11 +1,12 @@
-use super::{Fault, Point, Writer, sidecar_paths, try_storage_lock};
+use super::{Fault, Point, Writer, sidecar_paths};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::process::Command;
+
+#[path = "../../../tests/support/crash.rs"]
+mod crash;
 
 fn inspect_twice(path: &Path, witness: &Path, expected: &[(i64, i64)]) {
   let database = fs::read(path).unwrap();
@@ -115,36 +116,20 @@ fn guarded_child() {
 }
 
 fn interrupt(root: &Path, stop: &str) -> (PathBuf, PathBuf) {
-  let mut child = Command::new(std::env::current_exe().unwrap())
-    .args([
-      "--exact",
-      "operation_store::writer::recovery::guarded_child",
-      "--ignored",
-      "--nocapture",
-    ])
-    .env("TMPDIR", root)
-    .env(STOP, stop)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
-  let stdout = child.stdout.take().unwrap();
-  let (sender, receiver) = mpsc::channel();
-  let reader = std::thread::spawn(move || {
-    for line in BufReader::new(stdout).lines() {
-      if let Some((_, paths)) = line.unwrap().split_once("guarded-ready=") {
-        let _ = sender.send(paths.to_owned());
-        break;
-      }
-    }
-  });
-  let ready = receiver.recv_timeout(Duration::from_secs(15));
-  let killed = child.kill();
-  let status = child.wait().unwrap();
-  reader.join().unwrap();
-  let paths = ready.expect("guarded writer did not reach the requested barrier");
-  killed.unwrap();
-  assert!(!status.success());
+  let paths = crash::interrupt(
+    Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "operation_store::writer::recovery::guarded_child",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env("TMPDIR", root)
+      .env("TMP", root)
+      .env("TEMP", root)
+      .env(STOP, stop),
+    "guarded-ready=",
+  );
   let (path, witness): (PathBuf, PathBuf) = serde_json::from_str(&paths).unwrap();
   assert!(path.starts_with(root) && witness.starts_with(root));
   (path, witness)
@@ -155,7 +140,7 @@ fn killed_writer_leaves_one_outcome_without_replay() {
   for stop in ["Flushed", "Committed", "LostReply"] {
     let root = crate::private::tempdir().unwrap();
     let (path, witness) = interrupt(root.path(), stop);
-    let _lock = try_storage_lock(path.parent().unwrap()).unwrap();
+    let lock = super::StorageLock::acquire(path.parent().unwrap()).unwrap();
     let journal = sidecar_paths(&path).next().unwrap();
     let database = fs::read(&path).unwrap();
     let evidence = fs::read(&witness).unwrap();
@@ -190,5 +175,7 @@ fn killed_writer_leaves_one_outcome_without_replay() {
     }
     assert_eq!(fs::read(&path).unwrap(), database);
     assert_eq!(fs::read(&witness).unwrap(), evidence);
+    drop(lock);
+    root.close().unwrap();
   }
 }
