@@ -33,6 +33,7 @@ impl Writer {
         ) STRICT",
     )
     .map_err(sql)?;
+    // A private journal is expected during the schema transaction.
     check_existing_sidecars(&database)?;
     tx.commit().map_err(sql)?;
     db.close()?;

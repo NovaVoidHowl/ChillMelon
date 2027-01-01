@@ -135,3 +135,37 @@ fn relaxed_witness_acl_ends_the_session_before_publication() {
   assert_eq!(fs::read(writer.path()).unwrap(), database);
   assert_eq!(fs::read(writer.witness()).unwrap(), witness);
 }
+
+#[cfg(windows)]
+#[test]
+fn snapshot_closes_once_and_keeps_the_first_error() {
+  let writer = Writer::new().unwrap();
+  let path = writer.path();
+  let check = |file| {
+    let mut calls = 0;
+    let error = writer
+      .snapshot_and_close(file, |file, path| {
+        calls += 1;
+        close_file(file, path).unwrap();
+        Err(invalid(path, "injected close failure"))
+      })
+      .unwrap_err();
+    assert_eq!(calls, 1);
+    match error {
+      OperationStoreError::Invalid { detail, .. } => detail,
+      OperationStoreError::Io { action, .. } => action.to_owned(),
+      other => panic!("unexpected snapshot error: {other}"),
+    }
+  };
+  assert_eq!(
+    check(private_file(writer.witness()).unwrap()),
+    "private file replaced"
+  );
+  // FlushFileBuffers requires write access. Reading requires read access.
+  assert_eq!(check(fs::File::open(path).unwrap()), "cannot sync database");
+  assert_eq!(
+    check(fs::OpenOptions::new().write(true).open(path).unwrap()),
+    "cannot read database"
+  );
+  assert_eq!(check(private_file(path).unwrap()), "injected close failure");
+}

@@ -21,14 +21,21 @@ pub(super) fn open_file(path: &Path, create: bool) -> Result<fs::File, Operation
     .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
     .open(path)
     .map_err(|e| io_error("cannot open private file", path, e))?;
+  if let Err(error) = validate_file(&file, path) {
+    let _ = close_file(file, path);
+    return Err(error);
+  }
+  Ok(file)
+}
+
+fn validate_file(file: &fs::File, path: &Path) -> Result<(), OperationStoreError> {
   let metadata = file
     .metadata()
     .map_err(|e| io_error("cannot inspect private file", path, e))?;
   if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
     return Err(invalid(path, "expected regular file without reparse point"));
   }
-  crate::windows_storage_acl::check_open_file(&file, path)?;
-  Ok(file)
+  crate::windows_storage_acl::check_open_file(file, path)
 }
 
 pub(super) fn same_file(

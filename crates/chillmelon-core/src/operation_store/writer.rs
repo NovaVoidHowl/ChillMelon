@@ -85,9 +85,28 @@ impl Writer {
         return Err(invalid(&entry.path(), "unexpected storage artefact"));
       }
     }
-    let mut file = private_file(path)?;
+    let file = private_file(path)?;
     #[cfg(windows)]
-    same_file(&self.database_guard, &file, path)?;
+    return self.snapshot_and_close(file, close_file);
+    #[cfg(target_os = "linux")]
+    self.read_snapshot(&file)
+  }
+
+  #[cfg(windows)]
+  fn snapshot_and_close(
+    &self,
+    file: fs::File,
+    close: impl FnOnce(fs::File, &Path) -> Result<(), OperationStoreError>,
+  ) -> Result<Vec<u8>, OperationStoreError> {
+    let result = self.read_snapshot(&file);
+    let closed = close(file, self.path());
+    result.and_then(|bytes| closed.map(|()| bytes))
+  }
+
+  fn read_snapshot(&self, mut file: &fs::File) -> Result<Vec<u8>, OperationStoreError> {
+    let path = self.path();
+    #[cfg(windows)]
+    same_file(&self.database_guard, file, path)?;
     file
       .sync_all()
       .map_err(|e| io_error("cannot sync database", path, e))?;
@@ -95,8 +114,6 @@ impl Writer {
     file
       .read_to_end(&mut bytes)
       .map_err(|e| io_error("cannot read database", path, e))?;
-    #[cfg(windows)]
-    close_file(file, path)?;
     Ok(bytes)
   }
 
@@ -214,6 +231,7 @@ impl Writer {
     )
     .map_err(sql)?;
     tx.cache_flush().map_err(sql)?;
+    // SQLite still owns the rollback journal. Validate it before commit.
     check_existing_sidecars(&path)?;
     #[cfg(test)]
     observe(Point::Flushed);
