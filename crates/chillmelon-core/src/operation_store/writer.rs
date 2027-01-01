@@ -160,15 +160,6 @@ impl Writer {
       fault
         == Some(Fault::Pending),
     )?;
-    if previous.complete == "empty\n" {
-      tx.execute_batch(
-        "CREATE TABLE operation_record (
-          plan INTEGER PRIMARY KEY CHECK(plan > 0),
-          operation INTEGER NOT NULL UNIQUE CHECK(operation > 0)
-        ) STRICT",
-      )
-      .map_err(sql)?;
-    }
     tx.execute(
       "INSERT INTO operation_record(plan, operation) VALUES (?1, ?2)",
       [plan, operation],

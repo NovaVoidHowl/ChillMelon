@@ -19,7 +19,7 @@ blocked by the [qualification requirements](operation-store-qualification.md).
 The test constructor, sync fault flags and observer are absent from normal builds.
 The observer runs after dirty pages flush before commit, then immediately after commit.
 A sync fault returns an error after the real file sync. It does not simulate physical loss.
-The exact byte comparison covers the schema created by this fixture. The first insert creates
-the test table in the same transaction. No migration is defined for user databases.
+The exact byte comparison covers the schema created by this fixture. Only fresh test setup
+creates the table under the storage lock. No migration is defined for user databases.
 The test directory permits only the known configuration, lock, database and witness names.
 A failed attempt leaves the history unavailable even if SQLite rolled back cleanly.

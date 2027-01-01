@@ -12,6 +12,23 @@ impl Writer {
     let directory = home.path().join(".chillmelon");
     let _lock = StorageLock::acquire(&directory)?;
     let database = directory.join("operations.sqlite3");
+    // Only the fresh fixture receives the candidate schema. Never migrate an existing store.
+    let mut db = GuardedConnection::open(&database, true)?;
+    ensure_sqlite_writable(&db.connection, &database)?;
+    configure(&db.connection, &database)?;
+    validate_database(&db.connection, &database)?;
+    let sql = |e| sqlite_error("cannot initialise synthetic records", &database, e);
+    let tx = db.connection.transaction().map_err(sql)?;
+    tx.execute_batch(
+      "CREATE TABLE operation_record (
+          plan INTEGER PRIMARY KEY CHECK(plan > 0),
+          operation INTEGER NOT NULL UNIQUE CHECK(operation > 0)
+        ) STRICT",
+    )
+    .map_err(sql)?;
+    check_existing_sidecars(&database)?;
+    tx.commit().map_err(sql)?;
+    db.close()?;
     let witness = directory.join("operations.witness");
     let file = fs::OpenOptions::new()
       .create_new(true)
