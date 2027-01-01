@@ -21,6 +21,8 @@ enum SyncScope {
 
 #[cfg(test)]
 mod fixture;
+#[cfg(all(test, windows))]
+mod ntfs_probes;
 #[cfg(test)]
 mod recovery;
 #[cfg(test)]
@@ -145,10 +147,20 @@ impl Writer {
       .rewind()
       .and_then(|()| file.write_all(text))
       .and_then(|()| file.set_len(text.len() as u64))
-      .and_then(|()| file.sync_all())
+      .and_then(|()| {
+        #[cfg(all(test, windows))]
+        ntfs_probes::boundary(text, "before")?;
+        file.sync_all()
+      })
       .map_err(|e| io_error("cannot persist witness", self.witness(), e))?;
+    #[cfg(all(test, windows))]
+    ntfs_probes::boundary(text, "after")
+      .map_err(|e| io_error("cannot confirm witness sync", self.witness(), e))?;
     #[cfg(windows)]
     close_file(file, self.witness())?;
+    #[cfg(all(test, windows))]
+    ntfs_probes::boundary(text, "closed")
+      .map_err(|e| io_error("cannot confirm witness close", self.witness(), e))?;
     #[cfg(test)]
     if fail {
       return Err(invalid(self.witness(), "injected witness sync error"));
