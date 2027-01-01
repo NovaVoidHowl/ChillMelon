@@ -422,6 +422,43 @@ fn sqlite_retains_committed_identity_after_writer_termination() {
 }
 
 #[test]
+fn repeated_preflight_preserves_both_unacknowledged_writer_outcomes() {
+  for committed in [false, true] {
+    let home = tempdir().unwrap();
+    setup_home(home.path());
+    OperationStore::from_home(home.path())
+      .initialise(ConfirmDatabaseInitialisation)
+      .unwrap();
+    let path = home.path().join(".chillmelon/operations.sqlite3");
+    let journal = path.with_file_name("operations.sqlite3-journal");
+    kill_storage_writer(&path, committed, WRITTEN_IDENTITY);
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+      bytes
+        .windows(WRITTEN_IDENTITY.len())
+        .any(|w| w == WRITTEN_IDENTITY.as_bytes())
+    );
+    let hot = (!committed).then(|| fs::read(&journal).unwrap());
+
+    for _ in 0..2 {
+      let store = OperationStore::from_home(home.path());
+      for check in [OperationStore::validate, OperationStore::check_writable] {
+        let error = check(&store).unwrap_err();
+        if let Some(expected) = &hot {
+          assert!(matches!(error, OperationStoreError::SidecarPresent { path } if path == journal));
+          assert_eq!(&fs::read(&journal).unwrap(), expected);
+        } else {
+          // The control deliberately commits a foreign identity. Never repair it.
+          assert!(matches!(error, OperationStoreError::Invalid { .. }));
+          assert!(!journal.try_exists().unwrap());
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+      }
+    }
+  }
+}
+
+#[test]
 fn compare_paired_and_swapped_hot_journals() {
   let fixtures =
     [("committed A", "pending A"), ("committed B", "pending B")].map(|(expected, pending)| {
