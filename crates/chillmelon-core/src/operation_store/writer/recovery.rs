@@ -63,18 +63,20 @@ fn errors_leave_the_session_closed_and_preserve_the_observed_outcome() {
 }
 
 #[test]
-fn consumed_plan_cannot_gain_another_effect() {
-  for operation in [21, 22] {
+fn known_duplicates_preserve_clean_history_and_allow_distinct_work() {
+  for (plan, operation) in [(11, 21), (11, 22), (12, 21)] {
     let mut writer = Writer::new().unwrap();
     writer.append(11, 21, None).unwrap();
     let database = fs::read(writer.path()).unwrap();
-    assert!(writer.append(11, operation, None).is_err());
     let witness = fs::read(writer.witness()).unwrap();
-    assert_eq!(witness, format!("pending 11 {operation}\n").as_bytes());
-    assert!(writer.append(12, 23, None).is_err());
+    assert_eq!(witness, b"complete 11 21\n");
+    assert!(writer.append(plan, operation, None).is_err());
     assert_eq!(fs::read(writer.path()).unwrap(), database);
     assert_eq!(fs::read(writer.witness()).unwrap(), witness);
     inspect_twice(writer.path(), writer.witness(), &[(11, 21)]);
+    writer.append(12, 22, None).unwrap();
+    assert_eq!(fs::read(writer.witness()).unwrap(), b"complete 12 22\n");
+    inspect_twice(writer.path(), writer.witness(), &[(11, 21), (12, 22)]);
   }
 }
 

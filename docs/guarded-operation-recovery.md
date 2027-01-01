@@ -23,7 +23,7 @@ These controls use the existing raw SQLite child, with DELETE and FULL.
 
 ## Combined Linux test
 
-The [writer](https://github.com/NovaVoidHowl/ChillMelon/pull/50) is private to Linux tests.
+The [writer fixture](https://github.com/NovaVoidHowl/ChillMelon/pull/50) is private to Linux tests.
 Neither branch depends on the other to build. The recovery module is dormant on the
 baseline. In a disposable checkout with both commits fetched, set `WRITER` and `RECOVERY`
 to the full reviewed commit IDs. Use the real writer and add only the companion module
@@ -48,7 +48,11 @@ The parent kills it at a pipe barrier during the next request and reacquires the
 
 Two fresh read-only connections check the exact plan and operation pairs. They cannot
 authorise work. The fault cases also challenge the failed session with a distinct request.
-The duplicate controls challenge a consumed plan with the same and a different operation.
+The duplicate controls repeat a pair, reuse a plan and reuse an operation separately.
+Each clean refusal must preserve both files byte for byte and allow a distinct append.
+The [pinned writer](https://github.com/NovaVoidHowl/ChillMelon/commit/1113978d70af5fadd9a1e3780fd86d61bdf6f32c)
+checks both IDs before publishing pending. Only a clean rollback, close and sidecar
+check restore the previous authority. An uncertain write must still block the next request.
 No case re-enrols the store or resumes a failed operation.
 
 Process death leaves host caches alive. These tests cannot establish power-loss durability,
