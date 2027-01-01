@@ -2,6 +2,10 @@
 use super::*;
 use rusqlite::config::DbConfig::*;
 use std::io::{Seek, Write};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{private_file, same_file};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -122,15 +126,6 @@ impl Writer {
     let file = private_file(path)?;
     same_file(&self.file, &file, path)?;
     Ok(file)
-  }
-
-  #[cfg(target_os = "linux")]
-  fn sync_directory(&self) -> Result<(), OperationStoreError> {
-    let dir = &self.directory;
-    check_initialisation_directory(dir)?;
-    fs::File::open(dir)
-      .and_then(|f| f.sync_all())
-      .map_err(|e| io_error("cannot sync storage directory", dir, e))
   }
 
   fn publish(
@@ -257,39 +252,6 @@ impl Writer {
     self.history = Some(History { database, complete });
     Ok(scope)
   }
-}
-
-#[cfg(target_os = "linux")]
-fn same_file(held: &fs::File, named: &fs::File, path: &Path) -> Result<(), OperationStoreError> {
-  use std::os::unix::fs::MetadataExt;
-  let identity = |file: &fs::File| {
-    file
-      .metadata()
-      .map(|m| (m.dev(), m.ino()))
-      .map_err(|e| io_error("cannot inspect witness", path, e))
-  };
-  if identity(held)? != identity(named)? {
-    return Err(invalid(path, "witness replaced"));
-  }
-  Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn private_file(path: &Path) -> Result<fs::File, OperationStoreError> {
-  use rustix::fs::{Mode, OFlags, open};
-  let file = fs::File::from(
-    open(
-      path,
-      OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-      Mode::empty(),
-    )
-    .map_err(|e| io_error("cannot open private file", path, e.into()))?,
-  );
-  let metadata = file
-    .metadata()
-    .map_err(|e| io_error("cannot inspect private file", path, e))?;
-  check_private_file(path, &metadata, rustix::process::geteuid().as_raw())?;
-  Ok(file)
 }
 
 fn configure(db: &Connection, path: &Path) -> Result<(), OperationStoreError> {
