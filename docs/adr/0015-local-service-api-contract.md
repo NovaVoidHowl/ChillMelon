@@ -40,6 +40,7 @@ Repeated apply requests for the same plan must not start another operation. Whil
 return the existing operation so a client can recover from a lost response. Coordinate this across concurrent requests
 and restarts. Once the operation result has been removed, reject a repeat rather than applying the plan again.
 
+Keep [operation log retention](0030-retention.md) separate from API results.
 Persist completed operation results across restarts for a configurable period, defaulting to 30 days. Result-history
 retention must not delete recovery data or incomplete operation records needed by ADR 0009. Preserve interrupted
 operation records and offer recovery before allowing further changes to the affected installation. Return the failure

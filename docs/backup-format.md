@@ -1,22 +1,20 @@
 # Game-file backup format and destination checks
 
-Proposal for review under [ADR 0009](adr/0009-backup-and-recovery.md) and the
-[whole-plan recovery design](backup-and-recovery.md). No runtime change or durability claim.
-[ADR 0023](adr/0023-sqlite-durability-and-interrupted-transaction-recovery.md) remains proposed.
-Keep sensitive records and game changes disabled. Defer automated recovery of the original database.
+[ADR 0028](adr/0028-backup-archives.md) sets policy for [whole-plan recovery](backup-and-recovery.md).
+The engineering steps below need implementation and qualification. Sensitive records, game changes and
+automatic recovery of the original database remain disabled.
 
 ## One set per approved plan
 
-Under the selected private root use
-`v1/<installation_id>/<operation_id>/<backup_id>/manifest.json` and sibling `payloads/00000000` etc.
-Generate IDs locally as lower-case hyphenated UUIDs. Create the set exclusively. Use the zero-based entry
-index as eight decimal digits for each raw, uncompressed prior file. Never derive a payload name from game text.
-Keep sets independent so pruning one cannot break another. Installation archives and imported records cannot
-authorise recovery.
+Use one independently verifiable ZIP per plan with a custom extension still to be chosen. Bind its identity
+and inventory to protected intent. Keep it separate from the installation export in
+[ADR 0021](adr/0021-configuration-and-operation-storage.md). Imported records never authorise recovery.
 
-Proposed closed schema for a UTF-8 JSON object without a byte order mark:
+The [existing Python fixtures](../tests/backup-manifest.md) model loose indexed payloads, JSON, SHA-256
+and numeric Linux modes. They do not define a ZIP codec. The following inventory is a design sketch.
+The exact schema, encoding, member names, version, bounds, compression and large-file support remain open.
 
-| Required fields | Meaning |
+| Example fields | Meaning |
 | --- | --- |
 | `format`, `version` | Literal `chillmelon-game-backup` and integer 1 |
 | `installation_id`, `operation_id`, `backup_id`, `plan_id` | Exact UUIDs from the protected intent |
@@ -32,34 +30,19 @@ moves, every affected loader and mod file, and all descendants and empty directo
 Exclude untouched files. Reject duplicate targets, file ancestors, unplanned effects and changed listings.
 
 - Absence is exactly `{"kind":"absent"}`. Only confirmed non-existence counts. Access errors stop preparation.
-- A file has `kind` equal to `file`, `size` (unsigned byte count), `sha256` (64 lower-case hexadecimal digits
-  over raw bytes) and `attributes`. Even an empty prior file requires a payload. No other state has one.
+- Record size, per-file SHA-512 over uncompressed contents and required flags. Even an empty prior file
+  requires a payload. Only prior regular files have payloads.
 - A directory has only `kind` equal to `directory` and `attributes`. Track actual object identities, parent
   identities, listings and creation evidence separately in protected step records. A hash cannot prove ownership.
-- Propose Linux `attributes` with integer `mode` (permission bits 0 to 511) and Windows with Boolean `read_only`.
-  Limit both to current-user ownership and reproducible default group and access controls. Verify these on restore.
-  Reject special bits, custom ACLs, extended attributes, alternate streams, special files and any metadata that
-  cannot be assessed or reproduced. Timestamps are outside the proposed guarantee. Block workloads needing them.
-
-For example, creating a DLL and replacing an empty DLL have different prior states:
-
-```json
-[
-  {"kind":"absent"},
-  {
-    "kind":"file",
-    "size":0,
-    "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "attributes":{"mode":420}
-  }
-]
-```
+- Preserve contents, relative paths, Linux executable flags and Windows read-only flags. Restore with safe
+  permission defaults. Exclude timestamps. Reject workloads requiring unsupported metadata. Do not copy
+  arbitrary permission bits, ACLs, extended attributes or alternate streams from an archive.
 
 ## Validate before trusting a set
 
 Start from the protected operation and guarded roots. Compare physical volume and directory identities with
-the snapshots, including the selected installation UUID. Reject stale or missing history. Match the exact
-manifest byte length and SHA-256 held outside the set before parsing. This avoids re-encoding ambiguity.
+the snapshots, including the selected installation UUID. Reject stale or missing history. Check the exact
+manifest length and digest against protected evidence before parsing. Its binding scheme remains open.
 Neither a self-consistent set nor a digest authenticates its source.
 
 1. Bound reads before allocation. Trial limits are 16 MiB of JSON, depth 12, 50,000 entries, 200,000 steps
@@ -71,8 +54,9 @@ Neither a self-consistent set nor a digest authenticates its source.
    case, short-name and normalisation rules. Never rewrite ambiguous input.
 3. Walk from held directory handles without following links. Refuse symlinks, junctions, reparse points,
    multiply linked files, unexpected mount crossings and identity swaps throughout both trees. Recheck at use.
-   Require exactly the expected set members. Stream each payload through the declared size, require EOF and
-   verify its digest. Repeat checks on consumption. Preserve suspect sets without executing or pruning them.
+   Require exactly the expected ZIP members. Reject duplicate or aliased names, links, conflicting headers,
+   unsupported features and expansion beyond limits. Stream each payload to the declared size, require EOF
+   and verify SHA-512 on backup and restore. Preserve suspect archives without executing or pruning them.
 
 ## Destination and space
 
@@ -82,8 +66,10 @@ Never switch destinations on failure. Exclude the backup namespace from game sca
 with affected trees, other sets, staging or stores through any alias. Bind existing parent identities before
 creating missing components privately and recheck the resulting handles.
 
-Require a qualified local volume with stable identity, guarded lookup, private creation, exclusive publication,
-checked file and directory persistence and reliable locks. Reject unknown, network and synchronised profiles.
+Accept writable destinations only after safe lookup, access, verification, file size and persistence checks.
+Check the largest archive, temporary file and restored member against actual volume and format limits.
+Exported copies may go anywhere writable. They do not relax the checks for operational use. The stricter
+[protected store requirements](adr/0026-store-durability.md) apply to the database and witness.
 Check Linux ownership and modes or Windows effective DACLs and inheritance through all ancestors. Never repair
 permissions without separate consent. Probe create, write, flush, close, reopen, read, rename without replacement
 and removal using owned disposable names. A successful probe cannot qualify a storage profile.
@@ -92,8 +78,9 @@ Group costs by physical volume. Sum simultaneous allocations rounded up per file
 manifest bound, temporary copies, directory overhead, downloads, expanded staging, target replacements,
 rollback workspace and database and journal growth. Include existing pinned data in used space. Give no credit
 for future deletions, compression or sparse storage. Check free allocation units, file slots and caller quotas.
-Propose a reserve of the larger of 64 MiB or 10% of required bytes per volume, rounded up. Reject unknown
-budgets or insufficient space. Recheck before each phase. Space checks reserve nothing.
+For each volume require peak additional allocation plus max(64 MiB, 10% of that peak), rounded up.
+Include ZIP overhead. Warn on low space. Block unknown budgets and reserve breaches. Recheck before each
+phase. Space checks reserve nothing.
 
 ## Publication and interruption
 
@@ -104,21 +91,20 @@ Recheck approval, closed game, configuration, overlap and identities under lock.
 
 1. Durably consume approval and record immutable intent together. Pin the set. Create its private namespace
    on the chosen backup volume and persist parent entries. No game changes yet.
-2. Stream originals from guarded handles to exclusive temporary files on that volume. Compare with the approved
-   inventory. Flush, close, publish without replacement and persist names. Reopen and verify bytes and attributes
-   against source evidence. Store game attributes in the manifest while keeping payload permissions private.
-3. Persist the manifest temporary file and record its exact length and digest in the protected intent.
-   Publish the manifest last by same-volume no-replace rename. Persist its directory. Reopen and validate the
-   entire set and recheck live sources. Only a durable verified-state commit and clean close permit the next phase.
+2. Stream originals from guarded handles into a private temporary ZIP on the backup volume. Compare with
+   the approved inventory. Include the manifest. Bind its digest and length to the protected record.
+3. Finish the archive, flush and close. Publish without replacement on the same volume and persist its name.
+   Reopen the completed ZIP. Check every member and SHA-512 against the protected inventory and recheck live
+   sources. Require a durable verified-state commit and clean close before changing game files.
 4. For each future change or inverse, record intent first. Copy verified bytes to staging on the target volume,
    persist and verify there, then publish conditionally against the expected object or absence. Persist contents
    and names before verifying and committing progress. Refuse unsupported conditional writes. A cross-volume
    move needs separate copy and removal steps with both prior states protected. Never rename across volumes.
 
-There is no atomic commit across volumes. A missing manifest, orphan set, detached volume, failed flush or
-uncertain commit leaves evidence pinned for review. Stop on uncertainty. A visible manifest alone grants nothing.
-After acquiring the installation lock, inspect unfinished work against the store and live inventory. Block
-affected changes, preserve fragments in place and offer reviewed recovery. Never replay automatically.
+There is no atomic commit across volumes. A missing manifest, orphan archive, detached volume, failed flush
+or uncertain commit stops work. Preserve unresolved evidence. A visible archive alone grants nothing.
+Inspect unfinished work under the [ordered locks](resource-identity-and-locking.md). Block affected changes,
+offer reviewed recovery and never replay automatically.
 
 ## Restore and retention
 
@@ -132,25 +118,24 @@ and deletions against saved results. Treat newer edits, missing expected objects
 ownership and unrelated occupants as conflicts. Leave them untouched and require a fresh preview after resolution.
 Require approval, game closure, renewed validation and a new plan with its own backup of current state.
 
-Commit success and eligibility together after whole-plan verification. Keep the newest five complete recoverable
-successful sets per installation by default, ordered by committed completion sequence. Honour the installation's
-configured maximum. Under the same locks prune oldest eligible excess first. Recheck references and ownership.
-Never prune pinned, failed, incomplete, uncertain or recovery-required evidence under space pressure or on result
-expiry. Record cleanup intent before deleting owned members, verify absence and commit completion. Report cleanup
-errors separately. Preserve remnants for reconciliation. Failed sets need separate disposition.
+Follow [ADR 0030](adr/0030-retention.md). Keep three successful-plan backups per installation by default.
+Exclude failed or incomplete archives immediately and delete safely identified disposable artefacts promptly.
+Preserve verified backups of failed operations through resolution. Protect indefinite pins and unresolved
+evidence. Recheck ownership and references under lock. Record deletion intent, verify absence and record
+completion. Report cleanup errors separately.
 
-## Review choices and test-first work
+## Remaining design and test work
 
-1. Review encoding, digest, bounds, attribute fidelity and timestamp needs. Start with golden round trips and
+1. Specify ZIP features, encoding and bounds. Start with SHA-512 round trips and
    malformed fixtures before the codec. Try duplicate escaped keys, future versions, huge counts, truncated
    JSON, absent versus empty, missing or extra payloads, swapped sets and a forged manifest with recomputed hashes.
-2. Settle root identity, lock lifetime, quota margins and supported profiles. Test the destination checker in
+2. Test root identity, actual file limits, quotas and reserve boundaries. Exercise the destination checker in
    temporary Linux and Windows trees with traversal, device names, case aliases, link swaps, hostile ACLs,
    shared roots, competing processes, quota exhaustion and unplugged media. Assert no writes outside owned probes.
 3. Build a fixture-only publisher after defining store and lock contracts. Inject short writes, close and sync
    failures and process death either side of each publication and commit. Restart twice. Check independent
-   inventories, no premature readiness, no replay and preservation of incomplete sets on mixed volumes.
-4. Decide conditional replacement, evidence for resolving conflicts, retention bounds and failed-set disposal.
+   inventories, no premature readiness, no replay and correct evidence classification on mixed volumes.
+4. Specify conditional replacement, conflict evidence and safe disposal checks.
    Test edited targets, move failure, rollback interruption, pinned restores and interrupted pruning before
    implementing each workflow. Verify unrelated files survive and uncertain outcomes stay blocked.
 5. Separately qualify SQLite, backup and target persistence on disposable systems under abrupt storage loss.

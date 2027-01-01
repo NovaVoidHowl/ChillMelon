@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-06
+- Extended by [ADR 0025](0025-local-history.md) for the witness and [ADR 0027](0027-resource-locks.md)
+  for locking. The installation archive below is distinct from [game-file backups](0028-backup-archives.md).
 
 ## Context
 
