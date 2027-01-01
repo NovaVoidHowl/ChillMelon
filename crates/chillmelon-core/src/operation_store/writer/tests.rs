@@ -85,7 +85,53 @@ fn barriers_hold_the_lock_and_pending_witness() {
 fn linked_witness_stops_before_insert() {
   let mut writer = Writer::new().unwrap();
   let before = fs::read(writer.path()).unwrap();
-  fs::hard_link(writer.witness(), writer.witness().with_extension("alias")).unwrap();
+  fs::hard_link(
+    writer.witness(),
+    writer.directory.parent().unwrap().join("alias"),
+  )
+  .unwrap();
   assert!(writer.append(1, 10, None).is_err());
   assert_eq!(fs::read(writer.path()).unwrap(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pins_both_files_and_reports_file_sync_only() {
+  let mut writer = Writer::new().unwrap();
+  assert!(same_file(&writer.file, &writer.database_guard, writer.path()).is_err());
+  for path in [writer.path(), writer.witness()] {
+    assert!(
+      fs::rename(path, path.with_extension("moved")).is_err(),
+      "{}",
+      path.display()
+    );
+  }
+  assert_eq!(writer.append(1, 10, None).unwrap(), SyncScope::FilesOnly);
+  drop(writer.database_guard);
+  drop(writer.file);
+  for path in [writer.database, writer.witness] {
+    fs::rename(&path, path.with_extension("moved")).unwrap();
+    fs::rename(path.with_extension("moved"), path).unwrap();
+  }
+}
+
+#[cfg(windows)]
+#[test]
+fn relaxed_witness_acl_ends_the_session_before_publication() {
+  let mut writer = Writer::new().unwrap();
+  let database = fs::read(writer.path()).unwrap();
+  let witness = fs::read(writer.witness()).unwrap();
+  let status = std::process::Command::new("icacls")
+    .arg(writer.witness())
+    .args(["/grant", "*S-1-1-0:R"])
+    .status()
+    .unwrap();
+  assert!(status.success());
+  assert!(matches!(
+    writer.append(1, 10, None),
+    Err(OperationStoreError::InsecureStorage { path, .. }) if path == writer.witness()
+  ));
+  assert!(writer.history.is_none());
+  assert_eq!(fs::read(writer.path()).unwrap(), database);
+  assert_eq!(fs::read(writer.witness()).unwrap(), witness);
 }

@@ -379,7 +379,8 @@ unknown values. Only a missing key in a fresh list confirms absence. A failed re
 markers unavailable and leaves the catalogue result and cache independent. The offline fixture uses invented values
 in the client format. Marker meanings remain unspecified.
 
-A [guarded operation writer](docs/guarded-operation-writer.md) is restricted to synthetic Linux tests.
+A [guarded operation writer](docs/guarded-operation-writer.md) is restricted to synthetic Linux and Windows tests.
+Windows reports file flushes only. Directory metadata persistence remains unverified.
 
 The core can explicitly initialise and validate an empty SQLite
 database, but does not yet store operations, manage recovery, or implement archives. Missing databases are not

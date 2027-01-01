@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
 
 impl Writer {
@@ -8,10 +9,16 @@ impl Writer {
     ConfigurationStore::from_home(home.path())
       .setup()
       .map_err(OperationStoreError::Configuration)?;
-    OperationStore::from_home(home.path()).initialise(ConfirmDatabaseInitialisation)?;
+    let store = OperationStore::from_home(home.path());
+    #[cfg(windows)]
+    store.protect_directory(ConfirmDirectoryPermissionChange)?;
+    store.initialise(ConfirmDatabaseInitialisation)?;
     let directory = home.path().join(".chillmelon");
     let _lock = StorageLock::acquire(&directory)?;
     let database = directory.join("operations.sqlite3");
+    #[cfg(windows)]
+    // An attributes-only handle does not participate in Windows sharing checks.
+    let database_guard = private_file(&database)?;
     // Only the fresh fixture receives the candidate schema. Never migrate an existing store.
     let mut db = GuardedConnection::open(&database, true)?;
     ensure_sqlite_writable(&db.connection, &database)?;
@@ -30,6 +37,9 @@ impl Writer {
     tx.commit().map_err(sql)?;
     db.close()?;
     let witness = directory.join("operations.witness");
+    #[cfg(windows)]
+    let file = windows::open_file(&witness, true)?;
+    #[cfg(target_os = "linux")]
     let file = fs::OpenOptions::new()
       .create_new(true)
       .read(true)
@@ -43,6 +53,8 @@ impl Writer {
       database,
       witness,
       file,
+      #[cfg(windows)]
+      database_guard,
       history: None,
     };
     let history = History {
@@ -59,7 +71,7 @@ impl Writer {
     plan: i64,
     operation: i64,
     fault: Option<Fault>,
-  ) -> Result<(), OperationStoreError> {
+  ) -> Result<SyncScope, OperationStoreError> {
     self.append_observed(plan, operation, fault, |_| {})
   }
 }
