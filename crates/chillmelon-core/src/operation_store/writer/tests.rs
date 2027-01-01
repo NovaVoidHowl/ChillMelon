@@ -13,6 +13,26 @@ fn rows(writer: &Writer) -> i64 {
 }
 
 #[test]
+fn missing_lock_blocks_acquisition_reopen_and_live_writes() {
+  let home = Writer::new().unwrap().into_home();
+  let directory = home.path().join(".chillmelon");
+  let lock = directory.join("operations.lock");
+  assert!(lock.is_file());
+  let mut writer = Writer::reopen(&directory).unwrap();
+  fs::remove_file(&lock).unwrap();
+  assert!(matches!(
+    StorageLock::acquire_existing(&directory),
+    Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound
+  ));
+  assert!(!lock.try_exists().unwrap());
+  assert!(writer.append(1, 10, None).is_err());
+  assert!(!lock.try_exists().unwrap());
+  drop(writer);
+  assert!(Writer::reopen(&directory).is_err());
+  assert!(!lock.try_exists().unwrap());
+}
+
+#[test]
 fn duplicates_preserve_history_and_allow_the_next_plan() {
   let mut writer = Writer::new().unwrap();
   writer.append(1, 10, None).unwrap();
@@ -69,7 +89,7 @@ fn barriers_hold_the_lock_and_pending_witness() {
   let mut seen = Vec::new();
   writer
     .append_observed(1, 10, None, |point| {
-      assert!(try_storage_lock(path.parent().unwrap()).is_err());
+      assert!(try_storage_lock(path.parent().unwrap(), false).is_err());
       assert!(fs::read_to_string(&witness).unwrap().starts_with("pending"));
       assert_eq!(
         sidecar_paths(&path).next().unwrap().exists(),

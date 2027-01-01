@@ -1,4 +1,4 @@
-//! Qualification candidate. No constructor accepts an existing home or history.
+//! Qualification candidate. Only tests can create or reopen a synthetic writer.
 use super::*;
 use rusqlite::config::DbConfig::*;
 use std::io::{Seek, Write};
@@ -48,7 +48,7 @@ enum Fault {
 
 struct History {
   database: Vec<u8>,
-  complete: String,
+  complete: Vec<u8>,
 }
 
 struct Writer {
@@ -61,7 +61,7 @@ struct Writer {
   history: Option<History>,
   // Release all no-delete handles before TempDir cleanup.
   #[cfg(test)]
-  _home: tempfile::TempDir,
+  home: Option<tempfile::TempDir>,
 }
 
 impl Writer {
@@ -132,7 +132,7 @@ impl Writer {
 
   fn publish(
     &mut self,
-    text: &str,
+    text: &[u8],
     #[cfg(test)] fail: bool,
   ) -> Result<SyncScope, OperationStoreError> {
     #[cfg(target_os = "linux")]
@@ -143,7 +143,7 @@ impl Writer {
     let mut file = self.check_witness()?;
     file
       .rewind()
-      .and_then(|()| file.write_all(text.as_bytes()))
+      .and_then(|()| file.write_all(text))
       .and_then(|()| file.set_len(text.len() as u64))
       .and_then(|()| file.sync_all())
       .map_err(|e| io_error("cannot persist witness", self.witness(), e))?;
@@ -162,6 +162,30 @@ impl Writer {
     Ok(SyncScope::FilesOnly)
   }
 
+  fn read_witness(&self) -> Result<Vec<u8>, OperationStoreError> {
+    let mut witness = Vec::new();
+    let mut current = self.check_witness()?;
+    current
+      .read_to_end(&mut witness)
+      .map_err(|e| io_error("cannot read witness", self.witness(), e))?;
+    #[cfg(windows)]
+    close_file(current, self.witness())?;
+    Ok(witness)
+  }
+
+  fn take_checked_history(&mut self) -> Result<(StorageLock, History), OperationStoreError> {
+    // Consume authority before any fallible work, including receipt publication.
+    let previous = self
+      .history
+      .take()
+      .ok_or_else(|| invalid(self.path(), "history uncertain"))?;
+    let lock = StorageLock::acquire_existing(&self.directory)?;
+    if self.read_witness()? != previous.complete || self.snapshot()? != previous.database {
+      return Err(invalid(self.path(), "unexpected operation history"));
+    }
+    Ok((lock, previous))
+  }
+
   fn append_observed(
     &mut self,
     plan: i64,
@@ -169,25 +193,8 @@ impl Writer {
     #[cfg(test)] fault: Option<Fault>,
     #[cfg(test)] mut observe: impl FnMut(Point),
   ) -> Result<SyncScope, OperationStoreError> {
-    // Consume authority before any fallible work. Never reconstruct it from local files.
-    let previous = self
-      .history
-      .take()
-      .ok_or_else(|| invalid(self.path(), "history uncertain"))?;
+    let (_lock, previous) = self.take_checked_history()?;
     let path = self.database.clone();
-    let _lock = StorageLock::acquire(&self.directory)?;
-    let mut witness = String::new();
-    let mut current = self.check_witness()?;
-    current
-      .read_to_string(&mut witness)
-      .map_err(|e| io_error("cannot read witness", self.witness(), e))?;
-    #[cfg(windows)]
-    close_file(current, self.witness())?;
-    #[cfg(target_os = "linux")]
-    drop(current);
-    if witness != previous.complete || self.snapshot()? != previous.database {
-      return Err(invalid(&path, "unexpected operation history"));
-    }
     check_rollback_database_header(&path)?;
     let checked = GuardedConnection::open(&path, false)?;
     validate_database(&checked.connection, &path)?;
@@ -218,7 +225,7 @@ impl Writer {
     #[cfg(test)]
     let fail_pending = fault == Some(Fault::Pending);
     self.publish(
-      &format!("pending {plan} {operation}\n"),
+      format!("pending {plan} {operation}\n").as_bytes(),
       #[cfg(test)]
       fail_pending,
     )?;
@@ -243,7 +250,7 @@ impl Writer {
     let database = self.snapshot()?;
     #[cfg(target_os = "linux")]
     self.sync_directory()?;
-    let complete = format!("complete {plan} {operation}\n");
+    let complete = format!("complete {plan} {operation}\n").into_bytes();
     #[cfg(test)]
     let fail_complete = fault == Some(Fault::Complete);
     let scope = self.publish(

@@ -46,10 +46,14 @@ struct StorageLock {
 }
 
 impl StorageLock {
-  fn acquire(directory: &Path) -> Result<Self, OperationStoreError> {
+  fn acquire_existing(directory: &Path) -> Result<Self, OperationStoreError> {
+    Self::acquire(directory, false)
+  }
+
+  fn acquire(directory: &Path, create: bool) -> Result<Self, OperationStoreError> {
     let start = Instant::now();
     loop {
-      match try_storage_lock(directory) {
+      match try_storage_lock(directory, create) {
         Err(OperationStoreError::Io { source, .. })
           if source.kind() == io::ErrorKind::WouldBlock && start.elapsed() < LOCK_TIMEOUT =>
         {
@@ -85,7 +89,7 @@ impl WritableConnection {
   }
 }
 
-fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError> {
+fn try_storage_lock(directory: &Path, create: bool) -> Result<StorageLock, OperationStoreError> {
   #[cfg(target_os = "linux")]
   check_initialisation_directory(directory)?;
   #[cfg(windows)]
@@ -97,12 +101,10 @@ fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError
   #[cfg(target_os = "linux")]
   let file = {
     use rustix::fs::{Mode, OFlags, open};
-    let descriptor = open(
-      &path,
-      OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-      Mode::from_bits_truncate(0o600),
-    )
-    .map_err(|source| io_error("cannot open operation storage lock", &path, source.into()))?;
+    let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    flags.set(OFlags::CREATE, create);
+    let descriptor = open(&path, flags, Mode::from_bits_truncate(0o600))
+      .map_err(|source| io_error("cannot open operation storage lock", &path, source.into()))?;
     let file = fs::File::from(descriptor);
     let metadata = file
       .metadata()
@@ -119,7 +121,7 @@ fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError
     let file = fs::OpenOptions::new()
       .read(true)
       .write(true)
-      .create(true)
+      .create(create)
       .truncate(false)
       .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
       .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -376,7 +378,7 @@ impl OperationStore {
       .load()
       .map_err(OperationStoreError::Configuration)?;
     let path = directory.join("operations.sqlite3");
-    let _lock = StorageLock::acquire(&directory)?;
+    let _lock = StorageLock::acquire(&directory, true)?;
     refuse_existing_sidecars(&path)?;
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
@@ -421,7 +423,7 @@ impl OperationStore {
     let directory = self.absolute_home()?.join(".chillmelon");
     let path = directory.join("operations.sqlite3");
     require_database(&path)?;
-    let _lock = StorageLock::acquire(&directory)?;
+    let _lock = StorageLock::acquire(&directory, true)?;
     #[cfg(any(target_os = "linux", windows))]
     check_existing_sidecars(&path)?;
     refuse_existing_sidecars(&path)?;
@@ -500,7 +502,7 @@ fn open_existing_writable(path: &Path) -> Result<WritableConnection, OperationSt
   let directory = path
     .parent()
     .ok_or_else(|| invalid(path, "missing parent directory"))?;
-  let lock = StorageLock::acquire(directory)?;
+  let lock = StorageLock::acquire(directory, true)?;
   refuse_existing_sidecars(path)?;
   check_rollback_database_header(path)?;
   let checked = GuardedConnection::open(path, false)?;
@@ -810,7 +812,7 @@ mod guarded_connection_tests {
       return;
     };
     let directory = PathBuf::from(home).join(".chillmelon");
-    let _lock = StorageLock::acquire(&directory).unwrap();
+    let _lock = StorageLock::acquire_existing(&directory).unwrap();
     println!("storage-lock-ready");
     std::io::stdout().flush().unwrap();
     let mut line = String::new();
@@ -864,7 +866,7 @@ mod guarded_connection_tests {
     }
     let _stdout = reader.join().unwrap();
     assert!(matches!(
-      try_storage_lock(path.parent().unwrap()),
+      try_storage_lock(path.parent().unwrap(), false),
       Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock
     ));
 
@@ -889,11 +891,11 @@ mod guarded_connection_tests {
     let writer = open_existing_writable(&path).unwrap();
     let directory = path.parent().unwrap();
     assert!(matches!(
-      try_storage_lock(directory),
+      try_storage_lock(directory, false),
       Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock
     ));
     writer.close().unwrap();
-    drop(try_storage_lock(directory).unwrap());
+    drop(try_storage_lock(directory, false).unwrap());
   }
 
   #[test]

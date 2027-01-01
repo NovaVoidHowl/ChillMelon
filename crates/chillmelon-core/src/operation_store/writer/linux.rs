@@ -20,10 +20,14 @@ pub(super) fn same_file(
 }
 
 pub(super) fn private_file(path: &Path) -> Result<fs::File, OperationStoreError> {
+  open_private(path, OFlags::RDONLY)
+}
+
+pub(super) fn open_private(path: &Path, access: OFlags) -> Result<fs::File, OperationStoreError> {
   let file = fs::File::from(
     open(
       path,
-      OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+      access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
       Mode::empty(),
     )
     .map_err(|e| io_error("cannot open private file", path, e.into()))?,
