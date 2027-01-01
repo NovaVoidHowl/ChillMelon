@@ -1098,3 +1098,6 @@ mod tests {
     ));
   }
 }
+
+#[cfg(any(target_os = "linux", windows))]
+mod writer;
