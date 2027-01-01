@@ -13,12 +13,20 @@ fn rows(writer: &Writer) -> i64 {
 }
 
 #[test]
-fn records_each_plan_once() {
+fn duplicates_preserve_history_and_allow_the_next_plan() {
   let mut writer = Writer::new().unwrap();
   writer.append(1, 10, None).unwrap();
   writer.append(2, 20, None).unwrap();
-  assert!(writer.append(1, 30, None).is_err());
-  assert_eq!(rows(&writer), 2);
+  let database = fs::read(writer.path()).unwrap();
+  let witness = fs::read(writer.witness()).unwrap();
+  for (plan, operation) in [(1, 10), (1, 30), (3, 20)] {
+    assert!(writer.append(plan, operation, None).is_err());
+    assert_eq!(fs::read(writer.path()).unwrap(), database);
+    assert_eq!(fs::read(writer.witness()).unwrap(), witness);
+    assert_eq!(rows(&writer), 2);
+  }
+  writer.append(3, 30, None).unwrap();
+  assert_eq!(rows(&writer), 3);
 }
 
 #[test]

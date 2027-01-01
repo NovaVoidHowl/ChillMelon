@@ -154,11 +154,27 @@ impl Writer {
       .connection
       .transaction_with_behavior(rusqlite::TransactionBehavior::Exclusive)
       .map_err(sql)?;
+    let duplicate: bool = tx
+      .query_row(
+        "SELECT EXISTS(SELECT 1 FROM operation_record WHERE plan = ?1 OR operation = ?2)",
+        [plan, operation],
+        |row| row.get(0),
+      )
+      .map_err(sql)?;
+    if duplicate {
+      // Nothing was published. Restore authority only after a clean refusal.
+      tx.rollback().map_err(sql)?;
+      db.close()?;
+      refuse_existing_sidecars(&path)?;
+      self.history = Some(previous);
+      return Err(invalid(&path, "plan or operation already recorded"));
+    }
+    #[cfg(test)]
+    let fail_pending = fault == Some(Fault::Pending);
     self.publish(
       &format!("pending {plan} {operation}\n"),
       #[cfg(test)]
-      fault
-        == Some(Fault::Pending),
+      fail_pending,
     )?;
     tx.execute(
       "INSERT INTO operation_record(plan, operation) VALUES (?1, ?2)",
@@ -180,11 +196,12 @@ impl Writer {
     let database = self.snapshot()?;
     self.sync_directory()?;
     let complete = format!("complete {plan} {operation}\n");
+    #[cfg(test)]
+    let fail_complete = fault == Some(Fault::Complete);
     self.publish(
       &complete,
       #[cfg(test)]
-      fault
-        == Some(Fault::Complete),
+      fail_complete,
     )?;
     self.history = Some(History { database, complete });
     Ok(())

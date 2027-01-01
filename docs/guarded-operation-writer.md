@@ -8,7 +8,9 @@ Each synthetic plan ID can consume one operation ID. The test table exists only 
 The public version 1 bootstrap and existing stores remain unchanged.
 Under the storage lock, check the exact previous database bytes and witness against the
 writer's in-memory copy. Sync pending before inserting, commit with DELETE and EXTRA, check
-close and sync the database and directory before syncing completion. Any error ends the session.
+close and sync the database and directory before syncing completion.
+Check both IDs inside the exclusive transaction before publishing pending. A known duplicate
+leaves the witness untouched. Only a clean rollback and close permit a new, distinct request.
 A visible completion after a sync error does not prove success.
 
 The in-memory copy is a test oracle. It is lost on restart. A matching restored pair cannot
@@ -22,4 +24,4 @@ A sync fault returns an error after the real file sync. It does not simulate phy
 The exact byte comparison covers the schema created by this fixture. Only fresh test setup
 creates the table under the storage lock. No migration is defined for user databases.
 The test directory permits only the known configuration, lock, database and witness names.
-A failed attempt leaves the history unavailable even if SQLite rolled back cleanly.
+Any uncertain outcome or failure after pending publication ends the session.
