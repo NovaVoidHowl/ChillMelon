@@ -154,7 +154,7 @@ fn killed_writer_leaves_one_outcome_without_replay() {
   for stop in ["Flushed", "Committed", "LostReply"] {
     let root = crate::private::tempdir().unwrap();
     let (path, witness) = interrupt(root.path(), stop);
-    let lock = super::StorageLock::acquire(path.parent().unwrap()).unwrap();
+    let lock = super::StorageLock::acquire_existing(path.parent().unwrap()).unwrap();
     let journal = sidecar_paths(&path).next().unwrap();
     let database = fs::read(&path).unwrap();
     let evidence = fs::read(&witness).unwrap();

@@ -179,7 +179,7 @@ impl Writer {
       .history
       .take()
       .ok_or_else(|| invalid(self.path(), "history uncertain"))?;
-    let lock = StorageLock::acquire(&self.directory)?;
+    let lock = StorageLock::acquire_existing(&self.directory)?;
     if self.read_witness()? != previous.complete || self.snapshot()? != previous.database {
       return Err(invalid(self.path(), "unexpected operation history"));
     }

@@ -19,7 +19,7 @@ impl Writer {
     store.protect_directory(ConfirmDirectoryPermissionChange)?;
     store.initialise(ConfirmDatabaseInitialisation)?;
     let directory = home.path().join(".chillmelon");
-    let _lock = StorageLock::acquire(&directory)?;
+    let _lock = StorageLock::acquire_existing(&directory)?;
     let database = directory.join("operations.sqlite3");
     #[cfg(windows)]
     // An attributes-only handle does not participate in Windows sharing checks.
@@ -98,10 +98,7 @@ impl Writer {
   }
 
   fn open_checkpoint(directory: &Path) -> Result<Self, OperationStoreError> {
-    // Reopening must not silently create even a missing lock.
-    let lock = directory.join("operations.lock");
-    fs::symlink_metadata(&lock).map_err(|e| io_error("cannot inspect storage lock", &lock, e))?;
-    let _lock = StorageLock::acquire(directory)?;
+    let _lock = StorageLock::acquire_existing(directory)?;
     let database = directory.join("operations.sqlite3");
     let witness = directory.join("operations.witness");
     #[cfg(windows)]
