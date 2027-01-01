@@ -19,9 +19,37 @@ The second case deliberately commits an invalid identity. A missing reply cannot
 the caller which case occurred. Neither check may repair or replay the write.
 The separate hot-journal test exercises rollback on a disposable copy only.
 
-These controls use the existing raw SQLite child, with DELETE and FULL. Testing a valid
-guarded operation requires the writer branch and deterministic barriers inside its real
-transaction and before reply. No writer implementation is included here.
+These controls use the existing raw SQLite child, with DELETE and FULL.
+
+## Combined Linux test
+
+The [writer](https://github.com/NovaVoidHowl/ChillMelon/pull/50) is private to Linux tests.
+Neither branch depends on the other to build. The recovery module is dormant on the
+baseline. In a disposable checkout with both commits fetched, set `WRITER` and `RECOVERY`
+to the full reviewed commit IDs. Use the real writer and add only the companion module
+and its declaration to that checkout. Do not commit the local declaration.
+
+```sh
+git switch --detach "$WRITER"
+git restore --source="$RECOVERY" -- crates/chillmelon-core/src/operation_store/writer/recovery.rs
+printf '\n#[cfg(test)]\nmod recovery;\n' >> crates/chillmelon-core/src/operation_store/writer.rs
+cargo test --locked -j1 -p chillmelon-core --lib operation_store::writer::recovery -- --test-threads=1
+```
+
+Check the test names and count. A run with zero tests gives no evidence.
+Use a private temporary root under trusted ancestors. The child commits one prior row.
+The parent kills it at a pipe barrier during the next request and reacquires the lock.
+
+| Stop | Expected observation |
+| --- | --- |
+| Flushed before commit | Two rows in the isolated main file. One after rollback on a copy. Pending witness. |
+| Committed before close | Two rows, no journal, pending witness. |
+| Completed before reply | Two rows, no journal, complete witness, no reply. |
+
+Two fresh read-only connections check the exact plan and operation pairs. They cannot
+authorise work. The fault cases also challenge the failed session with a distinct request.
+The duplicate controls challenge a consumed plan with the same and a different operation.
+No case re-enrols the store or resumes a failed operation.
 
 Process death leaves host caches alive. These tests cannot establish power-loss durability,
 history freshness or safe automatic recovery. See [qualification](operation-store-qualification.md)
