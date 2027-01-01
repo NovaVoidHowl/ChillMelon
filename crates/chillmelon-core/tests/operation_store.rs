@@ -2,11 +2,13 @@
 pub mod private;
 
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+
+#[path = "support/crash.rs"]
+mod crash;
 
 use chillmelon_core::{
   ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
@@ -422,6 +424,43 @@ fn sqlite_retains_committed_identity_after_writer_termination() {
 }
 
 #[test]
+fn repeated_preflight_preserves_both_unacknowledged_writer_outcomes() {
+  for committed in [false, true] {
+    let home = tempdir().unwrap();
+    setup_home(home.path());
+    OperationStore::from_home(home.path())
+      .initialise(ConfirmDatabaseInitialisation)
+      .unwrap();
+    let path = home.path().join(".chillmelon/operations.sqlite3");
+    let journal = path.with_file_name("operations.sqlite3-journal");
+    kill_storage_writer(&path, committed, WRITTEN_IDENTITY);
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+      bytes
+        .windows(WRITTEN_IDENTITY.len())
+        .any(|w| w == WRITTEN_IDENTITY.as_bytes())
+    );
+    let hot = (!committed).then(|| fs::read(&journal).unwrap());
+
+    for _ in 0..2 {
+      let store = OperationStore::from_home(home.path());
+      for check in [OperationStore::validate, OperationStore::check_writable] {
+        let error = check(&store).unwrap_err();
+        if let Some(expected) = &hot {
+          assert!(matches!(error, OperationStoreError::SidecarPresent { path } if path == journal));
+          assert_eq!(&fs::read(&journal).unwrap(), expected);
+        } else {
+          // The control deliberately commits a foreign identity. Never repair it.
+          assert!(matches!(error, OperationStoreError::Invalid { .. }));
+          assert!(!journal.try_exists().unwrap());
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+      }
+    }
+  }
+}
+
+#[test]
 fn compare_paired_and_swapped_hot_journals() {
   let fixtures =
     [("committed A", "pending A"), ("committed B", "pending B")].map(|(expected, pending)| {
@@ -663,46 +702,21 @@ fn worker_writes_before_termination() {
 }
 
 fn kill_storage_writer(path: &Path, commit_before_kill: bool, identity: &str) {
-  let mut child = Command::new(std::env::current_exe().unwrap())
-    .args([
-      "--exact",
-      "worker_writes_before_termination",
-      "--ignored",
-      "--nocapture",
-    ])
-    .env("CHILLMELON_TEST_CRASH_DATABASE", path)
-    .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
-    .env(
-      "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
-      commit_before_kill.to_string(),
-    )
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
-  let stdin = child.stdin.take().unwrap();
-  let stdout = child.stdout.take().unwrap();
-  let (ready_sender, ready_receiver) = mpsc::channel();
-  let reader = std::thread::spawn(move || {
-    for line in BufReader::new(stdout).lines() {
-      if line.unwrap().ends_with(WRITER_READY) {
-        ready_sender.send(()).unwrap();
-        break;
-      }
-    }
-  });
-  let ready = ready_receiver.recv_timeout(Duration::from_secs(10));
-  let killed = child.kill();
-  if killed.is_err() {
-    drop(stdin);
-  }
-  let status = child.wait().unwrap();
-  reader.join().unwrap();
-  ready.expect("SQLite writer did not reach the termination barrier");
-  killed.expect("cannot terminate the SQLite writer");
-  assert!(
-    !status.success(),
-    "writer should exit by forced termination"
+  crash::interrupt(
+    Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "worker_writes_before_termination",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env("CHILLMELON_TEST_CRASH_DATABASE", path)
+      .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
+      .env(
+        "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
+        commit_before_kill.to_string(),
+      ),
+    WRITER_READY,
   );
 }
 

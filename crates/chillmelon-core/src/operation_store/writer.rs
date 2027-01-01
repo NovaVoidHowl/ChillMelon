@@ -22,6 +22,8 @@ enum SyncScope {
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod recovery;
+#[cfg(test)]
 mod tests;
 
 // Compile-check the restricted signature without exposing a constructor or write API.
