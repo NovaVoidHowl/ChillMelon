@@ -60,6 +60,7 @@ fn errors_leave_the_session_closed_and_preserve_the_observed_outcome() {
       &[(10, 20)]
     };
     inspect_twice(writer.path(), writer.witness(), expected);
+    refused_twice(writer.path());
   }
 }
 
@@ -89,10 +90,21 @@ fn guarded_child() {
   let Ok(stop) = std::env::var(STOP) else {
     return;
   };
+  if stop == "Reopen" {
+    let directory = PathBuf::from(std::env::var_os("CHILLMELON_REOPEN_DIR").unwrap());
+    match Writer::reopen(&directory) {
+      Ok(_) => println!("restart accepted"),
+      Err(error) => {
+        assert!(error.to_string().contains("guided recovery"), "{error}");
+        println!("restart blocked");
+      }
+    }
+    return;
+  }
   let barrier = match stop.as_str() {
     "Flushed" => Some(Point::Flushed),
     "Committed" => Some(Point::Committed),
-    "LostReply" => None,
+    "LostReply" | "Acknowledged" => None,
     _ => panic!("unknown barrier"),
   };
   let mut writer = Writer::new().unwrap();
@@ -111,7 +123,9 @@ fn guarded_child() {
       }
     })
     .unwrap();
-  assert_eq!(stop, "LostReply");
+  if stop == "Acknowledged" {
+    writer.acknowledge().unwrap();
+  }
   pause();
 }
 
@@ -176,6 +190,150 @@ fn killed_writer_leaves_one_outcome_without_replay() {
     assert_eq!(fs::read(&path).unwrap(), database);
     assert_eq!(fs::read(&witness).unwrap(), evidence);
     drop(lock);
+    refused_twice(&path);
     root.close().unwrap();
+  }
+}
+
+fn evidence(directory: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+  fs::read_dir(directory)
+    .unwrap()
+    .map(|entry| {
+      let path = entry.unwrap().path();
+      let bytes = fs::read(&path).unwrap();
+      (path, bytes)
+    })
+    .collect()
+}
+
+fn fresh_check(directory: &Path, expected: &str) {
+  let result = Command::new(std::env::current_exe().unwrap())
+    .args([
+      "--exact",
+      "operation_store::writer::recovery::guarded_child",
+      "--ignored",
+      "--nocapture",
+    ])
+    .env(STOP, "Reopen")
+    .env("CHILLMELON_REOPEN_DIR", directory)
+    .output()
+    .unwrap();
+  assert!(result.status.success(), "{result:?}");
+  assert!(
+    String::from_utf8_lossy(&result.stdout).contains(expected),
+    "{result:?}"
+  );
+}
+
+fn refused_twice(path: &Path) {
+  let directory = path.parent().unwrap();
+  let before = evidence(directory);
+  fresh_check(directory, "restart blocked");
+  assert_eq!(evidence(directory), before);
+  for _ in 0..2 {
+    let result = Writer::reopen(directory).and_then(|mut w| w.append(12, 22, None));
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("guided recovery"), "{message}");
+    assert!(message.contains("do not retry"), "{message}");
+    assert_eq!(evidence(directory), before);
+  }
+}
+
+#[test]
+fn fresh_process_accepts_acknowledged_history_without_replay() {
+  let root = crate::private::tempdir().unwrap();
+  let (path, witness) = interrupt(root.path(), "Acknowledged");
+  let directory = path.parent().unwrap();
+  let before = evidence(directory);
+  fresh_check(directory, "restart accepted");
+  let mut writer = Writer::reopen(directory).unwrap();
+  assert!(writer.append(11, 21, None).is_err());
+  assert_eq!(evidence(directory), before);
+  writer.append(12, 22, None).unwrap();
+  inspect_twice(&path, &witness, &[(10, 20), (11, 21), (12, 22)]);
+}
+
+#[test]
+fn restart_checks_both_generations_and_keeps_live_checks() {
+  let writer = Writer::new().unwrap();
+  let path = writer.path().to_owned();
+  let witness = writer.witness().to_owned();
+  let directory = path.parent().unwrap();
+  let _home = writer.into_home();
+  let mut first = Writer::reopen(directory).unwrap();
+  first.append(11, 21, None).unwrap();
+  first.acknowledge().unwrap();
+  let old_db = fs::read(&path).unwrap();
+  let old_witness = fs::read(&witness).unwrap();
+  let mut second = Writer::reopen(directory).unwrap();
+  second.append(10, 20, None).unwrap();
+  second.acknowledge().unwrap();
+  let new_db = fs::read(&path).unwrap();
+  let new_witness = fs::read(&witness).unwrap();
+  fs::write(&path, &old_db).unwrap();
+  refused_twice(&path);
+  fs::write(&path, &new_db).unwrap();
+  fs::write(&witness, &old_witness).unwrap();
+  refused_twice(&path);
+  fs::write(&witness, &new_witness).unwrap();
+  let mut live = Writer::reopen(directory).unwrap();
+  fs::write(&path, &old_db).unwrap();
+  fs::write(&witness, &old_witness).unwrap();
+  let before = evidence(directory);
+  assert!(live.append(12, 22, None).is_err());
+  assert_eq!(evidence(directory), before);
+  drop(live);
+  // A fresh process has no independent evidence that the matching pair is stale.
+  assert!(Writer::reopen(directory).is_ok());
+}
+
+#[test]
+fn restart_never_initialises_missing_or_invalid_history() {
+  for damage in [
+    "missing db",
+    "missing witness",
+    "missing lock",
+    "both",
+    "db",
+    "witness",
+    "empty",
+    "row",
+    "schema",
+  ] {
+    let mut writer = Writer::new().unwrap();
+    let path = writer.path().to_owned();
+    let witness = writer.witness().to_owned();
+    writer.append(10, 20, None).unwrap();
+    writer.append(11, 21, None).unwrap();
+    writer.acknowledge().unwrap();
+    let _home = writer.into_home();
+    match damage {
+      "missing db" => fs::remove_file(&path).unwrap(),
+      "missing witness" => fs::remove_file(&witness).unwrap(),
+      "missing lock" => fs::remove_file(path.with_file_name("operations.lock")).unwrap(),
+      "both" => {
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&witness).unwrap();
+      }
+      "db" => fs::write(&path, b"bad").unwrap(),
+      "witness" => fs::write(&witness, [0xff]).unwrap(),
+      "empty" => fs::write(&witness, []).unwrap(),
+      "row" => {
+        let db = Connection::open(&path).unwrap();
+        db.execute("UPDATE operation_record SET operation=19 WHERE plan=10", [])
+          .unwrap();
+        db.close().unwrap();
+      }
+      "schema" => {
+        let db = Connection::open(&path).unwrap();
+        db.execute("DROP TABLE operation_record", []).unwrap();
+        db.close().unwrap();
+        let mut bad = b"acknowledged v1\n".to_vec();
+        bad.extend(fs::read(&path).unwrap());
+        fs::write(&witness, bad).unwrap();
+      }
+      _ => unreachable!(),
+    }
+    refused_twice(&path);
   }
 }

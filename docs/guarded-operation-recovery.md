@@ -23,7 +23,7 @@ These controls use the existing raw SQLite child, with DELETE and FULL.
 
 ## Windows and Linux writer tests
 
-The default workspace tests run all three recovery cases against the real writer
+The default workspace tests run all six recovery cases against the real writer
 on Linux and Windows. Only test builds include the recovery module.
 To run just the recovery cases and the operation store integration suite, use
 
@@ -32,7 +32,7 @@ cargo test --locked -j1 -p chillmelon-core --lib operation_store::writer::recove
 cargo test --locked -j1 -p chillmelon-core --test operation_store -- --test-threads=1
 ```
 
-Expect three passes in the first command. Only the child helper is ignored.
+Expect six passes in the first command. Only the child helper is ignored.
 Its parent starts it separately.
 Use a private temporary root under trusted ancestors. The child commits one prior row.
 The child inherits TMP and TEMP on Windows and TMPDIR on Linux from the parent fixture.
@@ -45,6 +45,15 @@ The lock drops before the parent removes the temporary tree.
 | Flushed before commit | Two rows in the isolated main file. One after rollback on a copy. Pending witness. |
 | Committed before close | Two rows, no journal, pending witness. |
 | Completed before reply | Two rows, no journal, complete witness, no reply. |
+| Explicitly acknowledged | Two rows and a matching checkpoint. Duplicate refused. Distinct append succeeds. |
+
+The first three stops block reopening, including the lost reply. A fresh child checks
+each refusal. Two local reopen attempts challenge the guard with a distinct request.
+The parent compares the complete file inventory and bytes after each check.
+Other cases restore just one file, alter an earlier row, remove the lock or history,
+damage either file and pair an invalid schema with matching bytes. A live writer refuses
+a matching rollback that a fresh writer cannot detect. See the
+[restart rules](guarded-operation-writer.md#restart-and-guided-recovery).
 
 Two fresh read-only connections check the exact plan and operation pairs. They cannot
 authorise work. The fault cases also challenge the failed session with a distinct request.

@@ -380,6 +380,8 @@ markers unavailable and leaves the catalogue result and cache independent. The o
 in the client format. Marker meanings remain unspecified.
 
 A [guarded operation writer](docs/guarded-operation-writer.md) is restricted to synthetic Linux and Windows tests.
+Reopening requires an exact match with an acknowledged witness. Uncertain history blocks further writes.
+Restoring both files to the same older state can evade this check.
 Windows reports file flushes only. Directory metadata persistence remains unverified.
 
 The core can explicitly initialise and validate an empty SQLite
