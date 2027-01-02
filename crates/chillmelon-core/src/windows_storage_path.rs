@@ -5,10 +5,17 @@ use std::path::{Component, Path, PathBuf};
 
 use windows_sys::Win32::Storage::FileSystem::{
   FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-  FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+  FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
 };
 
 pub(crate) fn hold_storage_ancestors(path: &Path) -> io::Result<Vec<File>> {
+  hold_checked_ancestors(path, |_, _| Ok(()))
+}
+
+pub(crate) fn hold_checked_ancestors(
+  path: &Path,
+  check: impl Fn(&File, &Path) -> io::Result<()>,
+) -> io::Result<Vec<File>> {
   if !path.is_absolute() {
     return Err(io::Error::new(
       io::ErrorKind::InvalidInput,
@@ -23,7 +30,7 @@ pub(crate) fn hold_storage_ancestors(path: &Path) -> io::Result<Vec<File>> {
       Component::RootDir | Component::Normal(_) => {
         current.push(component.as_os_str());
         let handle = OpenOptions::new()
-          .access_mode(FILE_READ_ATTRIBUTES)
+          .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
           .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
           .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
           .open(&current)?;
@@ -37,6 +44,7 @@ pub(crate) fn hold_storage_ancestors(path: &Path) -> io::Result<Vec<File>> {
             ),
           ));
         }
+        check(&handle, &current)?;
         handles.push(handle);
       }
       Component::CurDir => {}

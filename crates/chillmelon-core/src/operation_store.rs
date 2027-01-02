@@ -46,10 +46,14 @@ struct StorageLock {
 }
 
 impl StorageLock {
-  fn acquire(directory: &Path) -> Result<Self, OperationStoreError> {
+  fn acquire_existing(directory: &Path) -> Result<Self, OperationStoreError> {
+    Self::acquire(directory, false)
+  }
+
+  fn acquire(directory: &Path, create: bool) -> Result<Self, OperationStoreError> {
     let start = Instant::now();
     loop {
-      match try_storage_lock(directory) {
+      match try_storage_lock(directory, create) {
         Err(OperationStoreError::Io { source, .. })
           if source.kind() == io::ErrorKind::WouldBlock && start.elapsed() < LOCK_TIMEOUT =>
         {
@@ -85,7 +89,7 @@ impl WritableConnection {
   }
 }
 
-fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError> {
+fn try_storage_lock(directory: &Path, create: bool) -> Result<StorageLock, OperationStoreError> {
   #[cfg(target_os = "linux")]
   check_initialisation_directory(directory)?;
   #[cfg(windows)]
@@ -97,12 +101,10 @@ fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError
   #[cfg(target_os = "linux")]
   let file = {
     use rustix::fs::{Mode, OFlags, open};
-    let descriptor = open(
-      &path,
-      OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-      Mode::from_bits_truncate(0o600),
-    )
-    .map_err(|source| io_error("cannot open operation storage lock", &path, source.into()))?;
+    let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    flags.set(OFlags::CREATE, create);
+    let descriptor = open(&path, flags, Mode::from_bits_truncate(0o600))
+      .map_err(|source| io_error("cannot open operation storage lock", &path, source.into()))?;
     let file = fs::File::from(descriptor);
     let metadata = file
       .metadata()
@@ -119,7 +121,7 @@ fn try_storage_lock(directory: &Path) -> Result<StorageLock, OperationStoreError
     let file = fs::OpenOptions::new()
       .read(true)
       .write(true)
-      .create(true)
+      .create(create)
       .truncate(false)
       .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
       .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -376,7 +378,7 @@ impl OperationStore {
       .load()
       .map_err(OperationStoreError::Configuration)?;
     let path = directory.join("operations.sqlite3");
-    let _lock = StorageLock::acquire(&directory)?;
+    let _lock = StorageLock::acquire(&directory, true)?;
     refuse_existing_sidecars(&path)?;
     let temporary = tempfile::NamedTempFile::new_in(&directory)
       .map_err(|source| io_error("cannot stage operation database in", &directory, source))?;
@@ -421,7 +423,7 @@ impl OperationStore {
     let directory = self.absolute_home()?.join(".chillmelon");
     let path = directory.join("operations.sqlite3");
     require_database(&path)?;
-    let _lock = StorageLock::acquire(&directory)?;
+    let _lock = StorageLock::acquire(&directory, true)?;
     #[cfg(any(target_os = "linux", windows))]
     check_existing_sidecars(&path)?;
     refuse_existing_sidecars(&path)?;
@@ -500,7 +502,7 @@ fn open_existing_writable(path: &Path) -> Result<WritableConnection, OperationSt
   let directory = path
     .parent()
     .ok_or_else(|| invalid(path, "missing parent directory"))?;
-  let lock = StorageLock::acquire(directory)?;
+  let lock = StorageLock::acquire(directory, true)?;
   refuse_existing_sidecars(path)?;
   check_rollback_database_header(path)?;
   let checked = GuardedConnection::open(path, false)?;
@@ -626,6 +628,21 @@ fn check_private_file(
 ) -> Result<(), OperationStoreError> {
   use std::os::unix::fs::MetadataExt;
 
+  check_owned_file(path, metadata, effective_uid)?;
+  if metadata.mode() & 0o077 != 0 {
+    return Err(insecure(path, "file is accessible to other users"));
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_owned_file(
+  path: &Path,
+  metadata: &fs::Metadata,
+  effective_uid: u32,
+) -> Result<(), OperationStoreError> {
+  use std::os::unix::fs::MetadataExt;
+
   if !metadata.file_type().is_file() || metadata.nlink() != 1 {
     return Err(insecure(
       path,
@@ -635,14 +652,20 @@ fn check_private_file(
   if metadata.uid() != effective_uid {
     return Err(insecure(path, "file is not owned by the current user"));
   }
-  if metadata.mode() & 0o077 != 0 {
-    return Err(insecure(path, "file is accessible to other users"));
+  if metadata.mode() & 0o022 != 0 {
+    return Err(insecure(path, "file is writable by other users"));
   }
   Ok(())
 }
 
 #[cfg(target_os = "linux")]
 fn check_initialisation_directory(path: &Path) -> Result<(), OperationStoreError> {
+  let metadata = check_storage_path(path)?;
+  check_directory_metadata(path, &metadata, rustix::process::geteuid().as_raw())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_storage_path(path: &Path) -> Result<fs::Metadata, OperationStoreError> {
   use std::path::Component;
 
   use rustix::fs::{Mode, OFlags, openat};
@@ -655,11 +678,11 @@ fn check_initialisation_directory(path: &Path) -> Result<(), OperationStoreError
     .metadata()
     .map_err(|source| io_error("cannot inspect storage ancestor", &current_path, source))?;
   check_ancestor_metadata(&current_path, &root, effective_uid)?;
-  let mut components = path.components().peekable();
+  let mut components = path.components();
   if components.next() != Some(Component::RootDir) {
     return Err(insecure(path, "storage path must be absolute"));
   }
-  while let Some(component) = components.next() {
+  for component in components {
     let Component::Normal(name) = component else {
       return Err(insecure(
         path,
@@ -688,13 +711,11 @@ fn check_initialisation_directory(path: &Path) -> Result<(), OperationStoreError
         source,
       )
     })?;
-    if components.peek().is_none() {
-      check_directory_metadata(&current_path, &metadata, effective_uid)?;
-    } else {
-      check_ancestor_metadata(&current_path, &metadata, effective_uid)?;
-    }
+    check_ancestor_metadata(&current_path, &metadata, effective_uid)?;
   }
-  Ok(())
+  current
+    .metadata()
+    .map_err(|source| io_error("cannot inspect storage directory", path, source))
 }
 
 #[cfg(target_os = "linux")]
@@ -791,7 +812,7 @@ mod guarded_connection_tests {
       return;
     };
     let directory = PathBuf::from(home).join(".chillmelon");
-    let _lock = StorageLock::acquire(&directory).unwrap();
+    let _lock = StorageLock::acquire_existing(&directory).unwrap();
     println!("storage-lock-ready");
     std::io::stdout().flush().unwrap();
     let mut line = String::new();
@@ -845,7 +866,7 @@ mod guarded_connection_tests {
     }
     let _stdout = reader.join().unwrap();
     assert!(matches!(
-      try_storage_lock(path.parent().unwrap()),
+      try_storage_lock(path.parent().unwrap(), false),
       Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock
     ));
 
@@ -870,11 +891,11 @@ mod guarded_connection_tests {
     let writer = open_existing_writable(&path).unwrap();
     let directory = path.parent().unwrap();
     assert!(matches!(
-      try_storage_lock(directory),
+      try_storage_lock(directory, false),
       Err(OperationStoreError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock
     ));
     writer.close().unwrap();
-    drop(try_storage_lock(directory).unwrap());
+    drop(try_storage_lock(directory, false).unwrap());
   }
 
   #[test]
@@ -902,7 +923,7 @@ mod guarded_connection_tests {
   }
 
   fn setup() -> (tempfile::TempDir, PathBuf) {
-    let home = tempfile::tempdir().unwrap();
+    let home = crate::private::tempdir().unwrap();
     ConfigurationStore::from_home(home.path()).setup().unwrap();
     let store = OperationStore::from_home(home.path());
     #[cfg(windows)]
@@ -1059,7 +1080,7 @@ mod tests {
 
   #[test]
   fn directory_owned_by_another_user_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::private::tempdir().unwrap();
     let metadata = fs::symlink_metadata(directory.path()).unwrap();
     let other_uid = metadata.uid().wrapping_add(1);
     assert!(matches!(
@@ -1079,3 +1100,6 @@ mod tests {
     ));
   }
 }
+
+#[cfg(any(target_os = "linux", windows))]
+mod writer;

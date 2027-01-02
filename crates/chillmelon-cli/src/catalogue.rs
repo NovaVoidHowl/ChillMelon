@@ -79,6 +79,7 @@ pub fn command(
     _ => return None,
   }
   let resolved;
+  let _guard;
   if cache.is_none() || name.is_some() || action == "refresh" {
     let store = match ConfigurationStore::for_current_user() {
       Ok(store) => store,
@@ -95,10 +96,14 @@ pub fn command(
     };
     resolved = store.catalogue_directory(config.as_ref());
     cache = Some(cache.unwrap_or(&resolved));
-    if action == "refresh"
-      && let Err(error) = validate_cache_directory(cache?, config.as_ref())
-    {
-      return Some(failure(json_mode, 2, "invalid_directory", error));
+    if action == "refresh" {
+      if let Err(error) = validate_cache_directory(cache?, config.as_ref()) {
+        return Some(failure(json_mode, 2, "invalid_directory", error));
+      }
+      _guard = match store.prepare_catalogue_directory(cache?) {
+        Ok(guard) => guard,
+        Err(err) => return Some(super::config::report(json_mode, err)),
+      };
     }
     if let Some(name) = name {
       return Some(super::mod_list::inspect_named(

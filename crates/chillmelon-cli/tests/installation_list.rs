@@ -1,6 +1,10 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
+use chillmelon_core::ConfigurationStore;
+use private::tempdir;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
-use tempfile::tempdir;
 
 fn run(home: &Path, args: &[&str], status: i32) -> String {
   let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
@@ -40,9 +44,9 @@ fn missing_and_invalid_configuration_stay_untouched() {
   assert_eq!(result(root, 2)["error"]["code"], "configuration_missing");
   assert!(!dir.exists());
 
-  fs::create_dir(&dir).unwrap();
+  ConfigurationStore::from_home(root).setup().unwrap();
   let file = dir.join("config.yaml");
-  fs::write(&file, "version: 999").unwrap();
+  private::write_config(&file, "version: 999").unwrap();
   assert!(run(root, &[], 2).contains("999"));
   assert_eq!(result(root, 2)["error"]["code"], "invalid_configuration");
   assert_eq!(fs::read_to_string(file).unwrap(), "version: 999");
@@ -53,12 +57,12 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
   let home = tempdir().unwrap();
   let root = home.path();
   let dir = root.join(".chillmelon");
-  fs::create_dir(&dir).unwrap();
+  ConfigurationStore::from_home(root).setup().unwrap();
   let file = dir.join("config.yaml");
-  fs::write(&file, "version: 1\ninstallations: []\n").unwrap();
+  private::write_config(&file, "version: 1\ninstallations: []\n").unwrap();
   assert!(run(root, &[], 0).contains("No saved installations"));
   assert_eq!(result(root, 0)["data"]["installations"], json!([]));
-  fs::write(
+  private::write_config(
     &file,
     json!({"version":1,"installations":[],"selected_installation":"550e8400-e29b-41d4-a716-446655440000"}).to_string(),
   )
@@ -72,7 +76,7 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
   let source =
     json!({"version":1,"installations":entries,"selected_installation":entries[1]["id"]})
       .to_string();
-  fs::write(&file, &source).unwrap();
+  private::write_config(&file, &source).unwrap();
   assert_eq!(result(root, 0)["data"]["installations"], entries);
   let text = run(root, &[], 0);
   for entry in entries.as_array().unwrap() {
@@ -85,7 +89,7 @@ fn lists_all_saved_entries_even_when_one_is_selected() {
 
   entries[0]["name"] = json!("Main\n\x1b[31m");
   entries[0]["path"] = json!(root.join("one\tgame"));
-  fs::write(
+  private::write_config(
     file,
     json!({"version":1,"installations":entries}).to_string(),
   )

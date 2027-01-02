@@ -1,15 +1,20 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+
+#[path = "support/crash.rs"]
+mod crash;
 
 use chillmelon_core::{
   ConfigurationStore, ConfirmDatabaseInitialisation, OperationStore, OperationStoreError,
 };
+use private::tempdir;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
-use tempfile::tempdir;
 
 const WRITTEN_IDENTITY: &str = "synthetic identity written by crash fixture";
 const WRITER_READY: &str = "operation-store-crash-writer-ready";
@@ -419,6 +424,43 @@ fn sqlite_retains_committed_identity_after_writer_termination() {
 }
 
 #[test]
+fn repeated_preflight_preserves_both_unacknowledged_writer_outcomes() {
+  for committed in [false, true] {
+    let home = tempdir().unwrap();
+    setup_home(home.path());
+    OperationStore::from_home(home.path())
+      .initialise(ConfirmDatabaseInitialisation)
+      .unwrap();
+    let path = home.path().join(".chillmelon/operations.sqlite3");
+    let journal = path.with_file_name("operations.sqlite3-journal");
+    kill_storage_writer(&path, committed, WRITTEN_IDENTITY);
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+      bytes
+        .windows(WRITTEN_IDENTITY.len())
+        .any(|w| w == WRITTEN_IDENTITY.as_bytes())
+    );
+    let hot = (!committed).then(|| fs::read(&journal).unwrap());
+
+    for _ in 0..2 {
+      let store = OperationStore::from_home(home.path());
+      for check in [OperationStore::validate, OperationStore::check_writable] {
+        let error = check(&store).unwrap_err();
+        if let Some(expected) = &hot {
+          assert!(matches!(error, OperationStoreError::SidecarPresent { path } if path == journal));
+          assert_eq!(&fs::read(&journal).unwrap(), expected);
+        } else {
+          // The control deliberately commits a foreign identity. Never repair it.
+          assert!(matches!(error, OperationStoreError::Invalid { .. }));
+          assert!(!journal.try_exists().unwrap());
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+      }
+    }
+  }
+}
+
+#[test]
 fn compare_paired_and_swapped_hot_journals() {
   let fixtures =
     [("committed A", "pending A"), ("committed B", "pending B")].map(|(expected, pending)| {
@@ -660,46 +702,21 @@ fn worker_writes_before_termination() {
 }
 
 fn kill_storage_writer(path: &Path, commit_before_kill: bool, identity: &str) {
-  let mut child = Command::new(std::env::current_exe().unwrap())
-    .args([
-      "--exact",
-      "worker_writes_before_termination",
-      "--ignored",
-      "--nocapture",
-    ])
-    .env("CHILLMELON_TEST_CRASH_DATABASE", path)
-    .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
-    .env(
-      "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
-      commit_before_kill.to_string(),
-    )
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
-  let stdin = child.stdin.take().unwrap();
-  let stdout = child.stdout.take().unwrap();
-  let (ready_sender, ready_receiver) = mpsc::channel();
-  let reader = std::thread::spawn(move || {
-    for line in BufReader::new(stdout).lines() {
-      if line.unwrap().ends_with(WRITER_READY) {
-        ready_sender.send(()).unwrap();
-        break;
-      }
-    }
-  });
-  let ready = ready_receiver.recv_timeout(Duration::from_secs(10));
-  let killed = child.kill();
-  if killed.is_err() {
-    drop(stdin);
-  }
-  let status = child.wait().unwrap();
-  reader.join().unwrap();
-  ready.expect("SQLite writer did not reach the termination barrier");
-  killed.expect("cannot terminate the SQLite writer");
-  assert!(
-    !status.success(),
-    "writer should exit by forced termination"
+  crash::interrupt(
+    Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "worker_writes_before_termination",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env("CHILLMELON_TEST_CRASH_DATABASE", path)
+      .env("CHILLMELON_TEST_WRITTEN_IDENTITY", identity)
+      .env(
+        "CHILLMELON_TEST_COMMIT_BEFORE_KILL",
+        commit_before_kill.to_string(),
+      ),
+    WRITER_READY,
   );
 }
 
@@ -760,7 +777,7 @@ fn writable_check_rejects_a_broad_storage_lock_acl() {
 fn malformed_configuration_prevents_database_initialisation() {
   let home = tempdir().unwrap();
   setup_home(home.path());
-  fs::write(home.path().join(".chillmelon/config.yaml"), "version: [\n").unwrap();
+  private::write_config(home.path().join(".chillmelon/config.yaml"), "version: [\n").unwrap();
   let store = OperationStore::from_home(home.path());
   assert!(matches!(
     store.initialise(ConfirmDatabaseInitialisation),
@@ -846,7 +863,7 @@ fn storage_refuses_an_ancestor_writable_by_other_users() {
 
   let parent = tempdir().unwrap();
   let home = parent.path().join("home");
-  fs::create_dir(&home).unwrap();
+  private::create_dir_all(&home).unwrap();
   setup_home(&home);
   let store = OperationStore::from_home(&home);
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
@@ -875,7 +892,7 @@ fn storage_refuses_symlinked_home_ancestors() {
 
   let parent = tempdir().unwrap();
   let home = parent.path().join("home");
-  fs::create_dir(&home).unwrap();
+  private::create_dir_all(&home).unwrap();
   setup_home(&home);
   let store = OperationStore::from_home(&home);
   store.initialise(ConfirmDatabaseInitialisation).unwrap();
@@ -1058,4 +1075,191 @@ fn concurrent_process_initialisation_has_exactly_one_winner() {
   }
   assert_eq!(successes, 1);
   OperationStore::from_home(home.path()).validate().unwrap();
+}
+
+// Keep the private fixture on failure so unexpected files remain available for inspection.
+fn experiment(run: impl FnOnce(&Path)) {
+  let home = tempdir().unwrap().keep();
+  eprintln!("synthetic fixture: {}", home.display());
+  run(&home);
+  for directory in [home.clone(), home.join(".chillmelon")] {
+    if directory.try_exists().unwrap() {
+      for entry in fs::read_dir(directory).unwrap() {
+        let name = entry.unwrap().file_name();
+        let name = name.to_str().unwrap();
+        assert!(!name.ends_with("-journal") && !name.ends_with("-wal") && !name.ends_with("-shm"));
+      }
+    }
+  }
+  fs::remove_dir_all(home).unwrap();
+}
+
+fn check_profile(db: &Connection, level: i32) {
+  let mode: String = db
+    .pragma_query_value(None, "journal_mode", |r| r.get(0))
+    .unwrap();
+  let sync: i32 = db
+    .pragma_query_value(None, "synchronous", |r| r.get(0))
+    .unwrap();
+  assert_eq!((mode.as_str(), sync), ("delete", level));
+}
+
+#[test]
+fn qualification_delete_sync_is_connection_local() {
+  experiment(|home| {
+    let path = home.join("probe.db");
+    let full = Connection::open(&path).unwrap();
+    full
+      .execute_batch(
+        "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE probe(id INTEGER);",
+      )
+      .unwrap();
+    let extra = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    extra
+      .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA;")
+      .unwrap();
+    check_profile(&extra, 3);
+    check_profile(&full, 2);
+    extra.close().unwrap();
+    full.close().unwrap();
+    eprintln!("SQLite {}", rusqlite::version());
+  });
+}
+
+fn observed_step(path: &Path) -> i64 {
+  let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+  let integrity: String = db
+    .pragma_query_value(None, "integrity_check", |r| r.get(0))
+    .unwrap();
+  assert_eq!(integrity, "ok");
+  let count = db
+    .query_row(
+      "SELECT count(*) FROM steps WHERE operation = 7 AND step = 1",
+      [],
+      |r| r.get(0),
+    )
+    .unwrap();
+  db.close().unwrap();
+  count
+}
+
+const STEPS: &str =
+  "CREATE TABLE steps(operation INTEGER, step INTEGER, PRIMARY KEY(operation, step))";
+const RECORD: &str = "INSERT INTO steps VALUES (7, 1)";
+
+#[test]
+fn qualification_lost_reply_requires_fresh_observation() {
+  fn read_after_disconnect(
+    path: &Path,
+    request: mpsc::Sender<mpsc::Sender<()>>,
+    writer: std::thread::JoinHandle<usize>,
+  ) -> bool {
+    let (reply, response) = mpsc::channel();
+    request.send(reply).unwrap();
+    assert_eq!(response.recv(), Err(mpsc::RecvError));
+    drop(request);
+    // A panic also disconnects the channel. Check the writer before interpreting the database.
+    assert_eq!(writer.join().expect("writer failed"), 1);
+    match observed_step(path) {
+      0 => false,
+      1 => true,
+      count => panic!("unexpected step count: {count}"),
+    }
+  }
+
+  for committed in [false, true] {
+    experiment(|home| {
+      let path = home.join("probe.db");
+      let writer_path = path.clone();
+      let (request, requests) = mpsc::channel::<mpsc::Sender<()>>();
+      let writer = std::thread::spawn(move || {
+        let mut db = Connection::open(writer_path).unwrap();
+        db.execute_batch(STEPS).unwrap();
+        let mut attempts = 0;
+        for reply in requests {
+          let tx = db.transaction().unwrap();
+          attempts += 1;
+          tx.execute(RECORD, []).unwrap();
+          if committed {
+            tx.commit().unwrap();
+          } else {
+            tx.rollback().unwrap();
+          }
+          drop(reply);
+        }
+        db.close().unwrap();
+        attempts
+      });
+
+      let present = read_after_disconnect(&path, request, writer);
+      assert_eq!(present, committed);
+      assert_eq!(observed_step(&path), i64::from(present));
+    });
+  }
+}
+
+#[test]
+fn qualification_missing_and_restored_history() {
+  experiment(|home| {
+    setup_home(home);
+    let store = OperationStore::from_home(home);
+    store.initialise(ConfirmDatabaseInitialisation).unwrap();
+    let path = home.join(".chillmelon/operations.sqlite3");
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute_batch(STEPS).unwrap();
+    db.close().unwrap();
+    store.validate().unwrap();
+    let old = path.with_file_name("old.db");
+    fs::copy(&path, &old).unwrap();
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute(RECORD, []).unwrap();
+    db.close().unwrap();
+    store.validate().unwrap();
+    assert_eq!(observed_step(&path), 1);
+    fs::rename(&path, path.with_file_name("new.db")).unwrap();
+    for _ in 0..2 {
+      let reopened = OperationStore::from_home(home);
+      assert!(matches!(
+        reopened.validate(),
+        Err(OperationStoreError::Missing { .. })
+      ));
+      assert!(matches!(
+        reopened.check_writable(),
+        Err(OperationStoreError::Missing { .. })
+      ));
+      assert!(!path.try_exists().unwrap());
+    }
+    fs::rename(old, &path).unwrap();
+    for _ in 0..2 {
+      let reopened = OperationStore::from_home(home);
+      reopened.validate().unwrap();
+      reopened.check_writable().unwrap();
+      assert_eq!(observed_step(&path), 0);
+    }
+    assert_eq!(observed_step(&path.with_file_name("new.db")), 1);
+  });
+}
+
+#[test]
+fn qualification_sqlite_integrity_misses_older_copy() {
+  experiment(|home| {
+    let path = home.join("probe.db");
+    let old = home.join("old.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(STEPS).unwrap();
+    db.close().unwrap();
+    fs::copy(&path, &old).unwrap();
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    db.execute(RECORD, []).unwrap();
+    db.close().unwrap();
+    let newer = home.join("new.db");
+    fs::rename(&path, &newer).unwrap();
+    assert!(Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).is_err());
+    assert!(!path.try_exists().unwrap());
+    fs::rename(old, &path).unwrap();
+    for _ in 0..2 {
+      assert_eq!(observed_step(&newer), 1);
+      assert_eq!(observed_step(&path), 0);
+    }
+  });
 }

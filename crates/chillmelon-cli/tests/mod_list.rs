@@ -1,10 +1,14 @@
+#[path = "../../../tests/private.rs"]
+pub mod private;
+
 mod common;
 
+use chillmelon_core::ConfigurationStore;
 use common::snapshot;
+use private::tempdir;
 use serde_json::Value;
 use std::fs;
 use std::process::{Command, Output};
-use tempfile::tempdir;
 
 fn run(args: &[&str], status: i32) -> Output {
   let output = Command::new(env!("CARGO_BIN_EXE_chillmelon"))
@@ -180,8 +184,8 @@ fn explicit_names_use_the_same_scan_as_paths() {
   let named = ["--installation", "Main"];
   assert_eq!(query(&named, 2)["error"]["code"], "configuration_missing");
   let config = home.join(".chillmelon/config.yaml");
-  fs::create_dir_all(config.parent().unwrap()).unwrap();
-  fs::write(&config, "version: 999").unwrap();
+  ConfigurationStore::from_home(home).setup().unwrap();
+  private::write_config(&config, "version: 999").unwrap();
   assert_eq!(query(&named, 2)["error"]["code"], "invalid_configuration");
   let first = home.join("--installation");
   let second = home.join("second");
@@ -198,7 +202,7 @@ fn explicit_names_use_the_same_scan_as_paths() {
     "selected_installation":"550e8400-e29b-41d4-a716-446655440001"
   })
   .to_string();
-  fs::write(&config, &source).unwrap();
+  private::write_config(&config, &source).unwrap();
   assert_eq!(query(&named, 2)["error"]["code"], "installation_not_found");
   assert_eq!(
     query(&["--installation", " STRASSE ONE "], 0),

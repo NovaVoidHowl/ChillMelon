@@ -73,6 +73,9 @@ fn refresh(
   fetch: impl FnOnce(&Path) -> CatalogueRefreshOutcome,
 ) -> Result<LoadedCatalogue, RefreshFailure> {
   let dir = directory(store, true)?;
+  let _guard = store
+    .prepare_catalogue_directory(&dir)
+    .map_err(|error| error.to_string())?;
   let result = fetch(&dir.join("catalogue.json"));
   let (flags, flag_status) = match result.flags {
     FlagListRefreshState::Fresh(flags) => (flags, "Flags fresh".to_owned()),
@@ -365,9 +368,9 @@ mod tests {
   #[test]
   fn refresh_keeps_the_last_good_snapshot_and_reports_flags_separately() {
     use chillmelon_core::{MOD_FLAG_LIST_URL, RemoteFetchError, refresh_catalogue_with_fetcher_at};
-    let home = std::env::temp_dir().join(format!("chillmelon-refresh-{}", std::process::id()));
-    fs::create_dir(&home).unwrap();
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     let run = |seconds, mods: bool, flags: bool| {
       refresh(&store, |path| {
         refresh_catalogue_with_fetcher_at(
@@ -473,36 +476,35 @@ mod tests {
     assert!(data.summary.contains("Flags unavailable"));
     assert!(!data.summary.contains("Flags unknown"));
     assert!(state.results().any(|(_, item)| item.id == 42));
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn rejects_game_before_fetch_or_cache_creation() {
-    let home = std::env::temp_dir().join(format!("chillmelon-game-{}", std::process::id()));
-    fs::create_dir(&home).unwrap();
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
     fs::create_dir(home.join("ChilloutVR_Data")).unwrap();
     fs::write(home.join("ChilloutVR.exe"), []).unwrap();
-    let store = ConfigurationStore::from_home(&home);
+    let store = ConfigurationStore::from_home(home);
     assert!(refresh(&store, |_| panic!("unsafe fetch")).is_err());
-    assert_eq!(fs::read_dir(&home).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(home).unwrap().count(), 2);
     fs::remove_file(home.join("ChilloutVR.exe")).unwrap();
-    fs::create_dir(home.join(".chillmelon")).unwrap();
-    fs::write(home.join(".chillmelon/config.yaml"), format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", home.display())).unwrap();
+    store.setup().unwrap();
+    crate::private::write_config(home.join(".chillmelon/config.yaml"), format!("version: 1\ninstallations:\n  - id: 11111111-1111-4111-8111-111111111111\n    name: Main\n    path: '{}'\n", home.display())).unwrap();
     assert!(refresh(&store, |_| panic!("registered game")).is_err());
     assert!(!home.join(".chillmelon/cache").exists());
-    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn offline_cache_states_and_selection() {
-    let home = std::env::temp_dir().join(format!("chillmelon-catalogue-{}", std::process::id()));
-    fs::create_dir(&home).unwrap();
-    let store = ConfigurationStore::from_home(&home);
+    let temp = crate::private::tempdir().unwrap();
+    let home = temp.path();
+    let store = ConfigurationStore::from_home(home);
     let dir = store.catalogue_directory(None);
     let path = dir.join("catalogue.json");
     assert!(read(&store).unwrap_err().contains("missing"));
-    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
-    fs::create_dir_all(&path).unwrap();
+    assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+    store.setup().unwrap();
+    crate::private::create_dir_all(&path).unwrap();
     assert!(read(&store).unwrap_err().contains("unavailable"));
     fs::remove_dir(&path).unwrap();
     fs::write(&path, "bad").unwrap();
@@ -545,6 +547,5 @@ mod tests {
     let _ = state.update(Message::Loaded(Err("failure".into())), None);
     assert!(state.loaded.is_none());
     assert_eq!(state.status, Status::Error("failure".into()));
-    fs::remove_dir_all(home).unwrap();
   }
 }

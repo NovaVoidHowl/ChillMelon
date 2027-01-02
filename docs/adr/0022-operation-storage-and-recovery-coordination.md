@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-06
+- Extended by [local history](0025-local-history.md), [durability](0026-store-durability.md),
+  [resource locking](0027-resource-locks.md) and [reviewed recovery](0029-recovery-and-external-edits.md).
+  Initialisation and warning consent alone still cannot authorise work.
 
 ## Context
 
