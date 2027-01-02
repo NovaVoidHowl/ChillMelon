@@ -2,9 +2,17 @@ ADR:
   - changed-files:
       - any-glob-to-any-file: 'docs/adr/**'
 
-ChillMelon-core:
+ChillMelon-CLI:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/chillmelon-cli/**'
+
+ChillMelon-Core:
   - changed-files:
       - any-glob-to-any-file: 'crates/chillmelon-core/**'
+
+ChillMelon-GUI:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/chillmelon-gui/**'
 
 documentation:
   - any:
