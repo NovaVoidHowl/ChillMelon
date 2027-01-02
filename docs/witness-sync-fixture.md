@@ -24,5 +24,6 @@ share the host cache. They do not test restart, directory durability, power loss
 These isolated files do not exercise production guards. Any writer would need exclusive operation
 locking through close and publication, protected ancestors and files, ownership and link checks,
 Windows ACL and reparse checks, sidecar checks and exclusion of other writers. Require independent
-freshness evidence before trusting a matching pair. Stop on uncertainty without replay, re-enrolment
+test observations to detect co-restores in experiments. The [local policy](adr/0025-local-history.md)
+accepts that a matching older pair may escape detection. Stop on uncertainty without replay, re-enrolment
 or automatic recovery. This fixture qualifies neither platform.

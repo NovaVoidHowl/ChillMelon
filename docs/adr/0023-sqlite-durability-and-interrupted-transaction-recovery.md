@@ -2,6 +2,9 @@
 
 - Status: Proposed
 - Date: 2026-12-19
+- On 2027-01-01 [ADR 0025](0025-local-history.md) and [ADR 0026](0026-store-durability.md) settled local
+  history, resync policy, DELETE with EXTRA and support targets. The original options below are retained
+  for history. No approval of in-place recovery or qualification of any platform follows.
 
 ## Context
 
@@ -189,7 +192,7 @@ quota, resolved-evidence retention, copy publication and consent details remain 
   Reopen under the guards, resolve SQLite recovery and check the durable outcome before deciding what is safe.
   Exact orderings for YAML, backups and game files remain workflow decisions under ADRs 0009 and 0022.
 
-Initial candidates are native Linux on a documented local filesystem such as ext4 and native Windows on local NTFS.
+The original candidates below are now joined by local Linux Btrfs under [ADR 0026](0026-store-durability.md).
 Record the OS, mount or volume options, SQLite build and VFS, and the device, controller and VM cache or flush
 assumptions. Require reliable locking and flushes through the storage stack. Network shares, synchronised folders,
 removable storage, and unqualified filesystems or drivers remain outside initial support. Define how to detect or
@@ -238,12 +241,12 @@ the database. It cannot by itself detect an old restore of the same generation o
 evidence is missing, require a separately designed user-reviewed resolution. Warning acknowledgement, imported
 legacy records and creating a fresh database cannot clear the block.
 The user must decide how to proceed when the outcome is uncertain, after reviewing the available evidence and
-consequences. The safe choices and conditions for clearing a block remain to be designed; user acknowledgement alone
-must not override the safeguards for affected installations.
+consequences. [ADR 0025](0025-local-history.md) now defines the resync option and
+[ADR 0029](0029-recovery-and-external-edits.md) defines guided review. Evidence checks still need design.
 
-## Open decisions and alternatives
+## Original alternatives and remaining decisions
 
-| Decision for review | Options and trade-offs |
+| Original review topic | Options and trade-offs at proposal time |
 | --- | --- |
 | Journal and commit policy | `DELETE` plus `EXTRA` gives a simple clean-store rule, at the cost of journal metadata I/O and an unresolved Windows durability boundary. `PERSIST` or `TRUNCATE` may reduce delete-related dependence on directory metadata, but leave a sidecar by design and require a different verified finalisation, protection and cold-journal policy. WAL with `FULL` is viable if concurrent reads justify checkpointing, persistent sidecars, recovery and snapshot complexity. `MEMORY`, `OFF` and lower sync settings do not meet the proposed durability bar. |
 | Recovery eligibility and evidence | In-place rollback is deferred. Diagnosis on a protected copy keeps originals intact and can expose structural problems, but adds disk use and sensitive artefacts. Define the capture and retention rules, an evidence threshold for any future live recovery, and how to handle cold remnants. |

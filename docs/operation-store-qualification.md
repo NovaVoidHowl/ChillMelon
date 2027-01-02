@@ -1,8 +1,14 @@
 # Operation store qualification
 
-Proposal for review against [ADR 0023](adr/0023-sqlite-durability-and-interrupted-transaction-recovery.md).
-That ADR remains proposed. No profile qualifies here. Keep sensitive records and game changes disabled.
-Defer automated recovery of the original database even after storage qualification.
+[ADR 0025](adr/0025-local-history.md) selects local history checks. [ADR 0026](adr/0026-store-durability.md)
+selects the clean writer baseline and target filesystems. Other parts of
+[ADR 0023](adr/0023-sqlite-durability-and-interrupted-transaction-recovery.md) remain proposed.
+No profile qualifies here. Keep sensitive records and game changes disabled. Defer automated recovery of
+the original database even after storage qualification.
+
+The [guarded writer](guarded-operation-writer.md) and [recovery tests](guarded-operation-recovery.md)
+exercise synthetic operations. The public identity store does not gain their test authority. The dated results
+below describe specific revisions. No fixture demonstrates safe live recovery or physical power-loss durability.
 
 ## Verified baseline at 45f18518
 
@@ -26,13 +32,13 @@ and separate installation locks for future operations.
   from the same database undid a newer commit. Integrity passed. These are recorded examples, not portable
   assertions. Neither identity nor integrity proves a journal belongs to the interrupted transaction.
 
-## Recommendations requiring owner approval
+## Policy and proposed engineering checks
 
-No approvals are implied. Review each policy separately before adopting it.
+The accepted baseline does not settle every connection setting, evidence format or recovery procedure.
 
 ### Clean writers and inspection
 
-Prefer one database with `journal_mode=DELETE` and `synchronous=EXTRA`. The exclusive lock limits WAL's reader
+Use one database with `journal_mode=DELETE` and `synchronous=EXTRA`. The exclusive lock limits WAL's reader
 benefit. DELETE normally leaves no journal. PERSIST and TRUNCATE require rules for surviving journals. WAL needs
 checkpoint, snapshot and sidecar recovery rules. Reject weaker settings and silent fallback.
 
@@ -70,16 +76,14 @@ Reinspect under fresh ordered guards, without creating a store. Apply the histor
 | Absent step | Consider a fresh database attempt only with proven current history, valid authority and proof of no effect. Never replay an external change from absence. Reject expired or consumed plans even after result cleanup. |
 | Conflicting evidence, inaccessible store or uncertain effect | Preserve the block across restarts. Require review. Never infer success or roll back blindly. |
 
-Reserve new setup for confirmed first use. For existing installations require an independently protected
-generation and progress witness outside the store's restore domain. Compare on each restart and before use.
-A generation alone misses same-generation rollback. A co-restored witness can agree falsely. Treat missing,
-foreign, corrupt, newer, replaced, regressed or unverifiable history as unsafe. Block every possibly affected
-installation, all if scope is unknown. Fail closed even when SQLite cannot save a block.
+Reserve setup for confirmed first use. Check the protected local database and separate local progress witness
+on every restart, after unexpected shutdown and before use. Missing, inconsistent or uncertain evidence blocks
+all possibly affected installations, all if scope is unknown. Fail closed even if SQLite cannot save a block.
+A matching older pair can evade detection. This accepted limit rules out claiming independent freshness.
 
-Require a loss warning and explicit consent before empty replacement. Preserve remnants. Neither replacement,
-acknowledgement nor imported legacy records authorise work. Require reviewed reconciliation of every intent,
-backup and actual target, durable recording and a fresh restart check before clearing any block. Without
-trustworthy evidence keep it blocked.
+Prefer [guided review](adr/0029-recovery-and-external-edits.md). Test the last-resort
+[force resync safeguards](adr/0025-local-history.md) separately. Verify preservation, preview, confirmation,
+no game edits, no invented history, durable resolution and continuing blocks for uncertain paths.
 
 ## Qualification procedure before sensitive records
 
@@ -99,8 +103,9 @@ and mount changes. Record assumptions that software cannot check. No result tran
   WAL headers without sidecars. Require unchanged evidence.
 3. Inject short writes, full disk, denied opens, failed sync, close and rollback on both sides of commit and
   publication. Drop replies. Restore an older valid same-generation store, lose the witness, restore both
-  together and replace with an empty store. Restart twice. Require no false acknowledgement, duplicate effect
-  or lost block. Fail if indistinguishable restores can silently authorise work.
+  together and replace with an empty store. Restart twice. Require a block on detectable gaps or uncertainty.
+  Compare co-restores against the independent observer and report undetectable rollback separately. Never
+  treat a matching pair as proof of acknowledgement.
 4. Pause a child before journal creation, after journal sync and main-page overwrite, after commit before reply
   and after acknowledgement. Kill without cleanup. Verify lock release, old state before change, untouched hot
   evidence on ordinary access and complete new state after commit. Prove overwrite from pending bytes.
@@ -115,10 +120,11 @@ and mount changes. Record assumptions that software cannot check. No result tran
 
 ### Platform-specific runs
 
-- **Native Linux, local ext4.** Use SIGKILL. Exercise effective ownership, mode 0700, permissive umask,
+- **Native Linux, local ext4 and Btrfs.** Run separately. Use SIGKILL. Exercise ownership, mode 0700, umask,
   sticky ancestors, hard links, symlinks and path swaps. Trace file sync, unlink and parent directory fsync
   through publication and finalisation. ADR 0023 notes that Unix SQLite can tolerate a failed directory open.
-  Force that failure. Require a checked persistence barrier or block the profile.
+  Force that failure. Keep checked parent directory sync. On Btrfs test snapshots and matching and mismatched
+  restores separately. A subvolume file restore does not establish behaviour after a mounted root swap.
 - **Native Windows, local NTFS.** Use TerminateProcess. Extend the
   [access probe](../tests/windows-effective-access/validate.ps1) across inherited and explicit DACLs,
   impersonation, junctions, reparse points and delete-sharing conflicts through close. Trace FlushFileBuffers,
@@ -135,8 +141,8 @@ inventories, permissions, diagnostics, restart results and reviewer verdict. Req
 profile. Missing evidence, a privacy leak, lost acknowledgement data or unsafe continuation blocks release.
 Repeat affected runs after build, VFS, filesystem or hardware changes.
 
-Owners still need to choose the witness and its crash ordering, evidence location and retention limits,
-proof needed to clear a history gap, how to enforce client exclusion and which volume guarantees to accept.
+Still open are witness encoding and crash ordering, evidence location, proof for clearing each history gap,
+client exclusion and stronger Windows metadata durability. File-only flushes do not settle it.
 Keep unsupported cases blocked pending those decisions. Original recovery needs separate transaction-specific
 pairing evidence and review. Game changes also need the [whole-plan safeguards](backup-and-recovery.md)
 and [ADR 0009](adr/0009-backup-and-recovery.md), including durable backups and tested interrupted rollback.

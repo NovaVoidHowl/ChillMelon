@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-28
+- [ADR 0029](0029-recovery-and-external-edits.md) adds offline matching of external edits from trusted
+  cached hashes. Cache selection, stale flags and restrictions on game changes remain unchanged.
 
 ## Context
 

@@ -1,8 +1,9 @@
 # Resource identity and locking
 
-Proposal for review under [ADR 0022](adr/0022-operation-storage-and-recovery-coordination.md).
-No runtime change. Sensitive records and game changes stay disabled. [ADR 0023](adr/0023-sqlite-durability-and-interrupted-transaction-recovery.md)
-remains proposed. Automated recovery of the original database is deferred.
+[ADR 0027](adr/0027-resource-locks.md) adopts this protocol under
+[ADR 0022](adr/0022-operation-storage-and-recovery-coordination.md). The
+[static identity fixture](../crates/chillmelon-core/tests/resource_identity.rs) supplies examples only.
+Sensitive records, game changes and automated recovery of the original database remain disabled.
 
 The existing [configuration store](../crates/chillmelon-core/src/configuration_store.rs) and
 [operation store](../crates/chillmelon-core/src/operation_store.rs) protect separate accesses.
@@ -72,7 +73,7 @@ Keep handles non-inheritable, owned by one coordinator. Do not reopen recursivel
   work. Never wait for another application lock inside a transaction. Release storage between file steps.
   Store-only polling must close before probing liveness. Release all guards in reverse order.
 
-Propose one monotonic ten-second budget for initial acquisition including local waits, YAML and first store open.
+Use one monotonic ten-second budget for initial acquisition including local waits, YAML and first store open.
 Use bounded try-lock retries with the remaining budget. Give each later store acquisition at most ten seconds.
 This bounds contention, not stalled I/O. On timeout report the busy class without leaking paths. On access errors
 report unavailable. Unwind partial acquisition without consuming a plan. After acceptance stop on lost protection
@@ -117,14 +118,15 @@ Block overlapping operations even under other UUIDs. Preserve evidence, surface 
 offer reviewed recovery only. Never replay. Unknown states block. A second restart must retain the same barriers.
 
 Require approved restricted writes, schema and migration checks, protected transient files, external exclusion,
-independent history freshness and qualified commit durability. DELETE with EXTRA is only a candidate. Preserve
-unexpected journals, WAL and shared memory without opening for replay. Missing, replaced, stale or unverifiable
-history blocks all work of uncertain scope. Empty setup and warning consent cannot clear it. Locks prove exclusion,
-not history. Require independent evidence of resolution and a durable reviewed outcome before clearing blocks.
+[local history checks](adr/0025-local-history.md) and [qualified durability](adr/0026-store-durability.md).
+Use DELETE with EXTRA. Preserve unexpected sidecars without replay. Check the protected database and witness
+on restart. A matching older pair may go undetected. Missing or uncertain evidence blocks all potentially
+affected work. Follow [guided recovery](adr/0029-recovery-and-external-edits.md), including revalidation after
+review. Empty setup, lock ownership and warning consent cannot clear a block. Verify and durably record resolution.
 
 ## Implementation and evidence gates
 
-1. Start with fixture-only identity and overlap tests. In parallel settle store policy and platform qualification.
+1. Extend fixture-only identity and overlap tests. In parallel qualify the protected store per platform.
 2. After identity, implement ordered guards and thread/process tests. Then add configuration revalidation and
   simulated cross-store transitions. Keep production writes disabled.
 3. After both guard tests and store approval, test single-use admission, durable claims, restart and block retention

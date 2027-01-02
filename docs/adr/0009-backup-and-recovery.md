@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-29
+- Partly superseded on 2027-01-01 by [ADR 0029](0029-recovery-and-external-edits.md) for restart review
+  and [ADR 0030](0030-retention.md) for retention. [ADR 0028](0028-backup-archives.md) defines the archive.
 
 ## Context
 
@@ -19,9 +21,9 @@ By default, keep backups in a dedicated folder alongside the game files. For eac
 choose ChillMelon's application data directory or a custom folder. Validate the selected location and report
 permissions, space and other failures before changing game files. Never silently fall back to a different location.
 
-Keep the five most recent successful-plan backups per installation by default, with a user-configurable maximum per
-installation. Apply retention only to completed, recoverable backups; never automatically remove an incomplete
-operation's recovery data. Surface cleanup failures and preserve backups when their safety or ownership is uncertain.
+The original default was five successful-plan backups per installation. [ADR 0030](0030-retention.md) changes
+this to three and distinguishes disposable fragments from unresolved evidence. Surface cleanup failures and
+preserve backups when their safety or ownership is uncertain.
 
 Treat an approved multi-item plan as a single recovery unit. If any item fails, stop applying the plan and attempt to
 roll back every change already made by that plan, including successfully completed items. Report the failure and whether
@@ -29,8 +31,8 @@ rollback succeeded; never report success if either the plan or rollback failed.
 
 Keep a durable operation record and recovery data before making changes, updating the record as work progresses. On
 restart, detect interrupted operations, explain their state and offer recovery before allowing further changes to the
-affected installation. If automatic recovery cannot be completed safely, preserve the recovery data and provide clear
-instructions rather than silently continuing.
+affected installation. [ADR 0029](0029-recovery-and-external-edits.md) requires guided review after interruption.
+Preserve the recovery data and never replay automatically.
 
 Allow users to review and restore retained backups for the relevant installation. Preview affected paths and obtain
 approval before restoration. Detect conflicts or files changed since the backup; do not silently overwrite unrelated or
