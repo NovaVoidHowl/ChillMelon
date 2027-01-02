@@ -1,8 +1,9 @@
 name: Label pull requests
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited]
+  workflow_run:
+    workflows: [PR label signal]
+    types: [completed]
 
 permissions:
   contents: read
@@ -10,9 +11,51 @@ permissions:
 
 jobs:
   label:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      - name: Find the open PR for this head
+        id: pr
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          def resolve():
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+            run = event["workflow_run"]
+            repo = os.environ["GITHUB_REPOSITORY"]
+            base = event["repository"]["id"]
+            source = run["head_repository"]
+            if (run["event"] != "pull_request" or run["conclusion"] != "success"
+                or run["path"] != ".github/workflows/label-signal.yml"
+                or run["repository"]["id"] != base or not source):
+              return
+
+            # GitHub can omit PR associations for forks. Check live heads in both cases.
+            pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=open&per_page=100"
+            ]))
+            matches = [
+              pr["number"] for page in pages for pr in page
+              if pr["state"] == "open" and pr["base"]["repo"]["id"] == base
+              and (pr["head"]["repo"] or {}).get("id") == source["id"]
+              and pr["head"]["ref"] == run["head_branch"]
+              and pr["head"]["sha"] == run["head_sha"]
+            ]
+            linked = [pr["number"] for pr in run["pull_requests"]]
+            if len(matches) == 1 and (not linked or linked == matches):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                print(f"number={matches[0]}", file=output)
+
+          resolve()
+      - if: steps.pr.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:
+          pr-number: ${{ steps.pr.outputs.number }}
           sync-labels: true
